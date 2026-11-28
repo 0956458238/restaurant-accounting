@@ -448,7 +448,7 @@ function branchNav() {
     { sec: "บัญชี" }, { key: "income", label: "รายรับ", icon: "income" }, { key: "expense", label: "รายจ่าย", icon: "expense" },
     { key: "invest", label: "สินทรัพย์ / งบลงทุน", icon: "invest" }, { key: "ledger", label: "สมุดบัญชี / รายงาน", icon: "ledger" },
     { key: "accounts", label: "เงินในบัญชี / ยอดคงเหลือ", icon: "wallet" }, { key: "statements", label: "งบการเงิน (P&L / BS)", icon: "report" },
-    { sec: "POS ขายหน้าร้าน", show: posOn() }, { key: "pos", label: "ขายหน้าร้าน", icon: "cash", show: posOn() && canView("pos") }, { key: "posorders", label: "ออเดอร์ / คิว", icon: "list", show: posOn() && canView("pos") },
+    { sec: "POS ขายหน้าร้าน", show: posOn() }, { key: "pos", label: "ขายหน้าร้าน", icon: "cash", show: posOn() && canView("pos") }, { key: "posorders", label: "ออเดอร์ / คิว", icon: "list", show: posOn() && canView("pos") }, { key: "posonline", label: "สั่งออนไลน์ / กลุ่ม", icon: "link", show: posOn() && canView("pos") },
     { key: "posmenu", label: "เมนู & ตั้งค่า POS", icon: "settings", show: posOn() && canView("pos_admin") }, { key: "posreport", label: "รายงานขาย POS", icon: "report", show: posOn() && canView("pos_admin") },
     { sec: "สต็อก" }, { key: "stock", label: "สต็อกสินค้า", icon: "stock", badge: approver("stock") && S.pending && S.pending.stock },
     { sec: "บุคลากร" }, { key: "employees", label: "พนักงาน", icon: "users" }, { key: "payroll", label: "เงินเดือน & สลิป", icon: "payroll" },
@@ -463,7 +463,7 @@ function branchNav() {
 }
 const BRANCH_PAGES = {};
 const posOn = () => !!(S.binfo && S.binfo.posEnabled);
-const POS_PAGE_PERM = { pos: "pos", posorders: "pos", posmenu: "pos_admin", posreport: "pos_admin" };
+const POS_PAGE_PERM = { pos: "pos", posorders: "pos", posonline: "pos", posmenu: "pos_admin", posreport: "pos_admin" };
 const pageAllowed = p => p === "password" || (p === "approvals" ? anyApprover() : POS_PAGE_PERM[p] ? posOn() && canView(POS_PAGE_PERM[p]) : canView(p));
 async function refreshPending() { try { S.pending = anyApprover() || canView("cards") ? await bapi("GET", "/approvals/count") : null; } catch (e) { S.pending = null; } }
 async function renderBranch(bid, page, rest) {
@@ -2483,6 +2483,31 @@ const posCats = boot => { const used = [...new Set(boot.menu.map(m => m.category
 const posLineTotal = l => r2(l.price * l.qty + (l.addons || []).reduce((a, x) => a + x.price * x.qty, 0));
 function posStopTimers() { if (S.posTimer) { clearInterval(S.posTimer); S.posTimer = null; } }
 
+/* ---------- QR + เทมเพลตชำระเงิน (กรอบ QR) ---------- */
+function qrFramed(svg, fr, cls) {
+  if (!fr) return `<div class="qf-plain ${cls || ""}">${svg}</div>`;
+  return `<div class="qf ${cls || ""}"><img src="${esc(fr.url)}" alt=""><div class="qf-qr" style="left:${fr.x}%;top:${fr.y}%;width:${fr.size}%">${svg}</div></div>`;
+}
+function qrCells(svg) { const vb = (svg.match(/viewBox="0 0 (\d+) (\d+)"/) || [])[1], cells = []; const re = /M(\d+) (\d+)h1v1h-1z/g; let m; while ((m = re.exec(svg))) cells.push([+m[1], +m[2]]); return { n: +vb || 0, cells }; }
+function qrDraw(cx, svg, x, y, s) { const q = qrCells(svg); if (!q.n) return; const u = s / q.n; cx.fillStyle = "#fff"; cx.fillRect(x, y, s, s); cx.fillStyle = "#000"; q.cells.forEach(([c, r]) => cx.fillRect(Math.floor(x + c * u), Math.floor(y + r * u), Math.ceil(u), Math.ceil(u))); }
+const loadImgEl = src => new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error("โหลดรูปไม่ได้")); i.src = src; });
+// สร้างรูป PNG ของ QR (มีกรอบเทมเพลตถ้าร้านตั้งไว้) + บรรทัดยอดเงินด้านล่าง
+async function qrPng(svg, fr, lines) {
+  lines = (lines || []).filter(Boolean); const cv = document.createElement("canvas"); let W, H, cx;
+  const strip = lines.length ? 70 + lines.length * 46 : 0;
+  if (fr) { const bg = await loadImgEl(fr.url); W = Math.min(1600, bg.naturalWidth || 1000); H = Math.round((bg.naturalHeight || 1000) * W / (bg.naturalWidth || 1000));
+    cv.width = W; cv.height = H + strip; cx = cv.getContext("2d"); cx.fillStyle = "#fff"; cx.fillRect(0, 0, W, H + strip); cx.drawImage(bg, 0, 0, W, H);
+    const s = W * fr.size / 100; qrDraw(cx, svg, W * fr.x / 100 - s / 2, H * fr.y / 100 - s / 2, s); }
+  else { W = 900; H = 900; cv.width = W; cv.height = H + strip; cx = cv.getContext("2d"); cx.fillStyle = "#fff"; cx.fillRect(0, 0, W, H + strip); qrDraw(cx, svg, 60, 60, 780); }
+  cx.fillStyle = "#111"; cx.textAlign = "center";
+  lines.forEach((t, i) => { cx.font = (i === 0 ? "bold 44px" : "32px") + " 'IBM Plex Sans Thai', sans-serif"; cx.fillText(t, W / 2, H + 60 + i * 46); });
+  return await new Promise(ok => cv.toBlob(ok, "image/png"));
+}
+async function saveBlob(blob, name) {
+  const file = new File([blob], name, { type: blob.type || "image/png" });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file] }); return; } catch (e) { if (e && e.name === "AbortError") return; } }
+  const u = URL.createObjectURL(blob), a = document.createElement("a"); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 5000);
+}
 /* ---------- หน้าขาย ---------- */
 BRANCH_PAGES.pos = { title: () => "POS ขายหน้าร้าน", nav: "pos", state: { cat: "", q: "" }, async render(c) {
   const st = this.state, self = this;
@@ -2579,7 +2604,8 @@ function posCheckout(boot, after) {
       p.innerHTML = `<div class="pay-qr"><div class="pq-card"><div class="pq-head">THAI QR PAYMENT</div><div class="pq-box" data-pqbox><div class="muted">…</div></div><div class="pq-amt">฿${fmt(total())}</div><div class="small" style="opacity:.85">${PT("scan")}</div></div>
         <label class="btn sm" style="margin-top:10px">${icon("upload")} ${PT("slip")}<input type="file" accept="image/*" data-pslip hidden></label><div data-pslipv></div></div>`;
       if (qrFor !== total()) { try { const r = await bapi("POST", "/pos/qr", { amount: total() }); qrFor = total(); S._posQr = r.svg; } catch (e) { p.innerHTML = `<div class="err-box">${esc(e.message)}</div>`; return; } }
-      $("[data-pqbox]", el).innerHTML = S._posQr;
+      if (boot.config.frame) { $(".pq-card", el).outerHTML = `<div class="pq-framewrap">${qrFramed(S._posQr, boot.config.frame)}<div class="pq-amt2">฿${fmt(total())}</div><div class="small muted">${PT("scan")}</div></div>`; }
+      else $("[data-pqbox]", el).innerHTML = S._posQr;
       $("[data-pslip]", el).onchange = async e => { const f = e.target.files[0]; if (!f) return; try { slip = await resizeToDataUrl(f, 1400, .8); $("[data-pslipv]", el).innerHTML = `<img src="${slip}" class="pay-slip">`; } catch (er) { toast(er.message, "bad"); } };
     } else if (method === "cash") {
       const t = total(), quick = [...new Set([t, ...[20, 50, 100, 500, 1000].map(v => Math.ceil(t / v) * v)].filter(v => v >= t))].slice(0, 5);
@@ -2631,21 +2657,23 @@ BRANCH_PAGES.posorders = { title: () => "ออเดอร์ / คิว", nav
   const boot = await posBoot();
   st.date = st.date || today();
   c.innerHTML = `<div class="page-head"><div class="grow"><h2>${PT("orders")}</h2></div>${posLangBar()}</div>
-    <div class="row wrap" style="margin-bottom:12px"><div class="seg" data-otab>${[["paid", PT("waiting")], ["prepared", PT("ready")], ["", PT("allDay")]].map(([k, l]) => `<button data-ot="${k}" class="${st.tab === k ? "on" : ""}">${l} <span data-on="${k}"></span></button>`).join("")}</div>
+    <div class="row wrap" style="margin-bottom:12px"><div class="seg" data-otab>${[["pending", "รอยืนยันรับเงิน"], ["paid", PT("waiting")], ["prepared", PT("ready")], ["", PT("allDay")]].map(([k, l]) => `<button data-ot="${k}" class="${st.tab === k ? "on" : ""}">${l} <span data-on="${k}"></span></button>`).join("")}</div>
       <input type="date" class="input" style="width:auto" data-odate value="${st.date}"><span class="muted small grow" data-oupd></span></div>
     <div class="pos-orders" data-olist></div>`;
   const draw = async () => {
-    let o; try { o = (await bapi("GET", "/pos/orders?from=" + st.date + "&to=" + st.date)).orders; } catch (e) { posStopTimers(); return; }
+    let o; try { o = (await bapi("GET", "/pos/orders?from=" + st.date + "&to=" + st.date)).orders.filter(x => x.source !== "group"); } catch (e) { posStopTimers(); return; }
     if (!document.body.contains(c) || location.hash.indexOf("/posorders") < 0) { posStopTimers(); return; }
     const cnt = k => o.filter(x => !k || x.status === k).length;
-    ["paid", "prepared", ""].forEach(k => { const e = $(`[data-on="${k}"]`, c); if (e) e.textContent = cnt(k) ? "(" + cnt(k) + ")" : ""; });
-    const list = o.filter(x => !st.tab || x.status === st.tab).sort((a, b) => st.tab === "paid" ? a.createdAt - b.createdAt : b.createdAt - a.createdAt);
-    const ST = { paid: [PT("waiting"), "warn"], prepared: [PT("ready"), "good"], cancelled: [PT("cancelled"), "bad"], refunded: [PT("refunded"), "violet"] };
+    ["pending", "paid", "prepared", ""].forEach(k => { const e = $(`[data-on="${k}"]`, c); if (e) e.textContent = cnt(k) ? "(" + cnt(k) + ")" : ""; });
+    const pb = $('[data-ot="pending"]', c); if (pb) { pb.hidden = !cnt("pending") && st.tab !== "pending"; pb.classList.toggle("blink", !!cnt("pending")); }
+    const list = o.filter(x => !st.tab || x.status === st.tab).sort((a, b) => ["paid", "pending"].includes(st.tab) ? a.createdAt - b.createdAt : b.createdAt - a.createdAt);
+    const ST = { pending: ["รอยืนยันรับเงิน", "info"], paid: [PT("waiting"), "warn"], prepared: [PT("ready"), "good"], cancelled: [PT("cancelled"), "bad"], refunded: [PT("refunded"), "violet"], rejected: ["ไม่รับ (เงินไม่เข้า)", "bad"] };
     $("[data-olist]", c).innerHTML = list.length ? list.map(x => { const d = new Date(x.createdAt);
-      return `<div class="po-ord ${x.status}"><div class="pod-top"><div class="pod-q">${esc(x.queueNo)}</div><div class="grow"><span class="chip ${ST[x.status][1]}">${ST[x.status][0]}</span><div class="small muted">${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")} · ${esc(x.createdBy)}</div></div><div class="pod-amt">฿${fmt(x.total)}<div class="small muted">${esc(x.payChannel)}</div></div></div>
+      return `<div class="po-ord ${x.status}"><div class="pod-top"><div class="pod-q">${esc(x.queueNo)}</div><div class="grow"><span class="chip ${(ST[x.status] || ["", ""])[1]}">${(ST[x.status] || [x.status])[0]}</span>${x.source === "self" ? ` <span class="chip plain">📱 ลูกค้าสั่งเอง${x.custName ? " · " + esc(x.custName) : ""}</span>` : ""}<div class="small muted">${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")} · ${esc(x.createdBy)}</div></div><div class="pod-amt">฿${fmt(x.total)}<div class="small muted">${esc(x.payChannel)}</div></div></div>
         <div class="pod-items">${x.items.map(i => `<div><b>${i.qty}×</b> ${esc(posName(boot.menu.find(mm => mm.id === i.menuId) || i))}${i.type ? ` <span class="muted">(${esc(i.type)})</span>` : ""}${(i.addons || []).map(a => ` <span class="chip plain">+${esc(a.name)}×${a.qty}</span>`).join("")}${i.note ? `<div class="pod-note">📝 ${esc(i.note)}</div>` : ""}</div>`).join("")}${x.note ? `<div class="pod-note">📝 ${esc(x.note)}</div>` : ""}</div>
         ${x.refund ? `<div class="small neg">คืนเงิน ฿${fmt(x.refund)} — ${esc(x.cancelReason)}</div>` : ""}
-        <div class="pod-acts">${x.status === "paid" && boot.canSell ? `<button class="btn primary" data-oprep="${x.id}">${icon("check")} ${PT("done")}</button>` : ""}${x.status === "prepared" && boot.canSell ? `<button class="btn sm ghost" data-ounprep="${x.id}">${PT("undo")}</button>` : ""}
+        ${x.status === "pending" ? `<div class="info-box" style="margin:6px 0">เช็กในแอปธนาคารว่ามีเงินเข้า <b>฿${fmt(x.total)}</b> แล้วกดยืนยัน — ลูกค้าจะเห็นสถานะในมือถือทันที</div>` : ""}${x.status === "rejected" ? `<div class="small neg">ไม่รับออเดอร์: ${esc(x.cancelReason)}</div>` : ""}
+        <div class="pod-acts">${x.status === "pending" && boot.canSell ? `<button class="btn primary" data-over="${x.id}">${icon("check")} ยืนยันรับเงินแล้ว</button><button class="btn sm ghost danger-t" data-orej="${x.id}">เงินไม่เข้า / ไม่รับ</button>` : ""}${x.status === "paid" && boot.canSell ? `<button class="btn primary" data-oprep="${x.id}">${icon("check")} ${PT("done")}</button>` : ""}${x.status === "prepared" && boot.canSell ? `<button class="btn sm ghost" data-ounprep="${x.id}">${PT("undo")}</button>` : ""}
           <button class="btn sm" data-oprint="${x.id}">${icon("print")}</button>${x.hasSlip ? `<button class="btn sm" data-oslip="${x.id}">${icon("image")} สลิป</button>` : ""}${["paid", "prepared", "refunded"].includes(x.status) && boot.canSell ? `<button class="btn sm ghost danger-t" data-ocancel="${x.id}">${PT("cancel")}</button>` : ""}</div></div>`; }).join("")
       : emptyBox(PT("noOrders"), "list");
     $("[data-oupd]", c).textContent = "อัปเดต " + new Date().toLocaleTimeString("th-TH", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -2655,6 +2683,8 @@ BRANCH_PAGES.posorders = { title: () => "ออเดอร์ / คิว", nav
     $$("[data-oprint]", c).forEach(b => { b.onclick = () => posReceipt(o.find(x => x.id === b.dataset.oprint), boot); });
     $$("[data-oslip]", c).forEach(b => { b.onclick = () => lightbox([{ url: authUrl("/pos/orders/" + b.dataset.oslip + "/slip"), name: "สลิป" }], 0); });
     $$("[data-ocancel]", c).forEach(b => { b.onclick = () => posCancelModal(o.find(x => x.id === b.dataset.ocancel), draw); });
+    $$("[data-over]", c).forEach(b => { b.onclick = () => withBtn(b, async () => { await bapi("POST", "/pos/orders/" + b.dataset.over + "/verify"); toast("ยืนยันรับเงินแล้ว — ออเดอร์เข้าคิวรอทำ"); draw(); }).catch(() => {}); });
+    $$("[data-orej]", c).forEach(b => { b.onclick = () => posRejectModal(o.find(x => x.id === b.dataset.orej), draw); });
   };
   $$("[data-ot]", c).forEach(b => { b.onclick = () => { st.tab = b.dataset.ot; $$("[data-ot]", c).forEach(x => x.classList.toggle("on", x === b)); draw(); }; });
   $("[data-odate]", c).onchange = e => { st.date = e.target.value || today(); draw(); };
@@ -2662,6 +2692,11 @@ BRANCH_PAGES.posorders = { title: () => "ออเดอร์ / คิว", nav
   await draw();
   S.posTimer = setInterval(() => { if (!$(".modal-bg")) draw(); }, 8000);
 } };
+function posRejectModal(o, after) {
+  const m = openModal({ title: "ไม่รับออเดอร์ · " + esc(o.custName || o.queueNo), body: `<label class="field"><span>เหตุผล (ลูกค้าจะเห็นข้อความนี้) <em>*</em></span><input class="input" data-rr value="ไม่พบเงินเข้าบัญชี กรุณาติดต่อพนักงาน"></label>`,
+    foot: `<button class="btn" data-close>ปิด</button><button class="btn danger" data-ok>ยืนยันไม่รับ</button>` });
+  const ok = $("[data-ok]", m.el); ok.onclick = () => withBtn(ok, async () => { await bapi("POST", "/pos/orders/" + o.id + "/reject", { reason: $("[data-rr]", m.el).value.trim() }); m.close(); toast("บันทึกแล้ว"); after(); }).catch(() => {});
+}
 function posCancelModal(o, after) {
   const left = r2(o.total - (o.refund || 0));
   const m = openModal({ title: PT("cancel") + " · " + PT("queue") + " " + esc(o.queueNo), body: `<div class="seg" data-ck style="margin-bottom:12px"><button data-k="all" class="on">ยกเลิกทั้งบิล (คืน ฿${fmt(left)})</button><button data-k="part">คืนเงินบางส่วน</button></div>
@@ -2675,6 +2710,154 @@ function posCancelModal(o, after) {
     const body = { reason: $("[data-creason]", m.el).value.trim() }; if (k === "part") body.amount = $("[data-camt]", m.el).value;
     await bapi("POST", "/pos/orders/" + o.id + "/cancel", body); m.close(); toast(PT("refundDone")); after();
   }).catch(() => {});
+}
+/* ---------- แผนที่ปักหมุด (OpenStreetMap ผ่าน Leaflet) ---------- */
+function loadLeaflet() {
+  if (window.L && window.L.map) return Promise.resolve(window.L);
+  if (S._leaflet) return S._leaflet;
+  S._leaflet = new Promise((ok, no) => {
+    const css = document.createElement("link"); css.rel = "stylesheet"; css.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"; document.head.appendChild(css);
+    const js = document.createElement("script"); js.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"; js.onload = () => ok(window.L); js.onerror = () => { S._leaflet = null; no(new Error("โหลดแผนที่ไม่ได้ (เช็กอินเทอร์เน็ต)")); }; document.head.appendChild(js);
+  });
+  return S._leaflet;
+}
+// el = กล่องแผนที่, st = { lat, lng } (แก้ค่าในนี้ตรงๆ), center = จุดเริ่มต้นถ้ายังไม่ปักหมุด
+async function mapPicker(el, st, center, onChange) {
+  el.innerHTML = `<div class="map-box" data-map></div><div class="row wrap" style="margin-top:8px"><button type="button" class="btn sm" data-gps>${icon("pin")} ใช้ตำแหน่งปัจจุบัน</button><span class="muted small grow" data-mapinfo>แตะบนแผนที่ หรือลากหมุด เพื่อระบุจุดส่ง</span></div>`;
+  const info = $("[data-mapinfo]", el), setInfo = () => { info.textContent = st.lat != null ? "ปักหมุดแล้ว: " + st.lat.toFixed(5) + ", " + st.lng.toFixed(5) : "แตะบนแผนที่ หรือลากหมุด เพื่อระบุจุดส่ง"; };
+  let L; try { L = await loadLeaflet(); } catch (e) { $("[data-map]", el).innerHTML = `<div class="muted small" style="padding:20px">${esc(e.message)} — กด “ใช้ตำแหน่งปัจจุบัน” แทนได้</div>`; }
+  let map = null, mk = null;
+  const put = (lat, lng, pan) => { st.lat = +lat.toFixed(6); st.lng = +lng.toFixed(6); if (map) { if (!mk) { mk = L.marker([st.lat, st.lng], { draggable: true }).addTo(map); mk.on("dragend", () => { const p = mk.getLatLng(); put(p.lat, p.lng); }); } else mk.setLatLng([st.lat, st.lng]); if (pan) map.setView([st.lat, st.lng], Math.max(map.getZoom(), 16)); } setInfo(); onChange && onChange(); };
+  if (L) {
+    const c0 = st.lat != null ? [st.lat, st.lng] : center ? [center.lat, center.lng] : [18.7883, 98.9853];
+    map = L.map($("[data-map]", el), { zoomControl: true }).setView(c0, st.lat != null ? 16 : center ? 14 : 12);
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(map);
+    map.on("click", e => put(e.latlng.lat, e.latlng.lng));
+    if (st.lat != null) put(st.lat, st.lng);
+    setTimeout(() => map.invalidateSize(), 250);
+  }
+  $("[data-gps]", el).onclick = () => { if (!navigator.geolocation) return toast("เครื่องนี้ไม่รองรับการหาตำแหน่ง", "bad"); info.textContent = "กำลังหาตำแหน่ง…";
+    navigator.geolocation.getCurrentPosition(p => put(p.coords.latitude, p.coords.longitude, true), () => { setInfo(); toast("หาตำแหน่งไม่ได้ — อนุญาตให้เข้าถึงตำแหน่ง หรือแตะบนแผนที่แทน", "bad"); }, { enableHighAccuracy: true, timeout: 15000 }); };
+  setInfo();
+}
+const mapsLink = (lat, lng) => "https://www.google.com/maps?q=" + lat + "," + lng;
+const pubBase = () => location.origin;
+const GSTAT = { open: ["เปิดรับสั่ง", "info"], accepted: ["รับออเดอร์แล้ว · กำลังจัดทำ", "warn"], shipping: ["", "violet"], done: ["จบงานแล้ว", "good"], cancelled: ["ยกเลิก", "bad"] };
+const gStatLabel = g => g.status === "shipping" ? (g.fulfil === "delivery" ? "กำลังจัดส่ง" : "พร้อมให้มารับ") : (GSTAT[g.status] || [g.status])[0];
+const gTitle = g => g.title || ("กลุ่มของ " + (g.hostName || "ลูกค้า"));
+async function shareLink(url, text) {
+  if (navigator.share) { try { await navigator.share({ title: text, text, url }); return; } catch (e) { if (e && e.name === "AbortError") return; } }
+  try { await navigator.clipboard.writeText(url); toast("คัดลอกลิงก์แล้ว"); } catch (e) { prompt("คัดลอกลิงก์นี้", url); }
+}
+const lineShare = (url, text) => "https://line.me/R/msg/text/?" + encodeURIComponent(text + "\n" + url);
+
+/* ---------- สั่งออนไลน์ / ลิงก์กลุ่ม (ฝั่งร้าน) ---------- */
+BRANCH_PAGES.posonline = { title: () => "สั่งออนไลน์ / กลุ่ม", nav: "posonline", state: { tab: "groups", show: "active" }, async render(c) {
+  const st = this.state, self = this; posStopTimers();
+  const boot = await posBoot(true), cfg = boot.config, rr = () => self.render(c);
+  c.innerHTML = `<div class="page-head"><div class="grow"><h2>สั่งออนไลน์ / กลุ่ม</h2><div class="muted small">ลิงก์ให้ลูกค้าสั่งเอง · ลิงก์สั่งกลุ่มนอกร้าน (แต่ละคนจ่ายของตัวเอง + แนบสลิป)</div></div>${st.tab === "groups" && boot.canSell ? `<button class="btn primary" data-gnew>${icon("plus")} สร้างรอบสั่ง</button>` : ""}</div>
+    <div class="tabs"><button data-gt="groups" class="${st.tab === "groups" ? "on" : ""}">ลิงก์กลุ่ม / นอกร้าน</button><button data-gt="links" class="${st.tab === "links" ? "on" : ""}">ลิงก์ & ตั้งค่า</button></div><div data-gb></div>`;
+  $$("[data-gt]", c).forEach(b => { b.onclick = () => { st.tab = b.dataset.gt; rr(); }; });
+  const body = $("[data-gb]", c);
+  if (st.tab === "links") return posOnlineLinks(body, boot, rr);
+  const gn = $("[data-gnew]", c); if (gn) gn.onclick = () => posRoundModal(boot, rr);
+  if (!cfg.onlineOrder) body.insertAdjacentHTML("beforeend", `<div class="info-box warn-box" style="margin-bottom:12px">ลิงก์สั่งออนไลน์/สั่งกลุ่มยังปิดอยู่ — เปิดได้ที่แท็บ “ลิงก์ & ตั้งค่า”${boot.canAdmin ? "" : " (ผู้ดูแล POS)"} · รอบสั่งที่ร้านสร้างเองยังใช้ได้</div>`);
+  body.insertAdjacentHTML("beforeend", `<div class="seg" style="margin-bottom:12px">${[["active", "กำลังดำเนินการ"], ["done", "จบแล้ว"], ["cancelled", "ยกเลิก"]].map(([k, l]) => `<button data-gs="${k}" class="${st.show === k ? "on" : ""}">${l}</button>`).join("")}</div><div data-glist><div class="muted">กำลังโหลด…</div></div>`);
+  $$("[data-gs]", body).forEach(b => { b.onclick = () => { st.show = b.dataset.gs; rr(); }; });
+  const draw = async () => {
+    let gs; try { gs = (await bapi("GET", "/pos/groups?status=" + st.show)).groups; } catch (e) { posStopTimers(); return; }
+    const box = $("[data-glist]", body); if (!box || !document.body.contains(box)) { posStopTimers(); return; }
+    box.innerHTML = gs.length ? `<div class="g-grid">${gs.map(g => `<div class="card g-card ${g.status}" data-gopen="${g.id}"><div class="row"><div class="grow"><div class="bold">${esc(gTitle(g))}</div><div class="small muted">${g.kind === "shop" ? "รอบที่ร้านสร้าง" : "ลูกค้าเปิดกลุ่ม · " + esc(g.hostPhone)}</div></div><span class="chip ${(GSTAT[g.status] || ["", ""])[1]}">${gStatLabel(g)}</span></div>
+      <div class="g-meta"><span>${g.fulfil === "delivery" ? "🛵 จัดส่ง" : "🏪 มารับเอง"}</span><span>📅 ${thDate(g.date, true)}${g.time ? " " + esc(g.time) : ""}</span></div>
+      <div class="row" style="margin-top:8px"><div class="grow small">${g.count} ออเดอร์${g.pending ? ` · <b class="warn-t">รอตรวจสลิป ${g.pending}</b>` : ""}</div><b>฿${fmt(g.total)}</b></div></div>`).join("")}</div>`
+      : emptyBox(st.show === "active" ? "ยังไม่มีลิงก์กลุ่มที่กำลังดำเนินการ — ลูกค้าเปิดกลุ่มได้จากลิงก์สั่งออนไลน์ หรือกด “สร้างรอบสั่ง”" : "ไม่มีรายการ", "list");
+    $$("[data-gopen]", box).forEach(b => { b.onclick = () => posGroupModal(b.dataset.gopen, boot, draw); });
+  };
+  await draw();
+  if (st.show === "active") S.posTimer = setInterval(() => { if (!$(".modal-bg")) draw(); }, 15000);
+} };
+async function posOnlineLinks(body, boot, rr) {
+  const cfg = boot.config, ed = boot.canAdmin, self = pubBase() + "/order/" + cfg.orderKey, online = pubBase() + "/online/" + cfg.orderKey;
+  body.innerHTML = `<div class="dash-grid even"><div class="card"><div class="card-h"><h3>📱 ลิงก์สั่งเอง (ลูกค้าในร้าน)</h3></div><div class="card-b">
+      <label class="check"><input type="checkbox" data-so ${cfg.selfOrder ? "checked" : ""}> เปิดให้ลูกค้าสแกนสั่งเองที่โต๊ะ</label>
+      <div class="muted small" style="margin:6px 0 10px">ลูกค้าสั่ง → สแกน QR จ่าย → กด “โอนแล้ว” ได้เลขคิวทันที → พนักงานเช็กเงินเข้าแล้วกด “ยืนยันรับเงิน” ที่หน้า ออเดอร์ / คิว</div>
+      <div class="link-box"><div class="lb-qr" data-q1></div><div class="grow"><input class="input" readonly value="${esc(self)}"><div class="row wrap" style="margin-top:8px"><button class="btn sm" data-cp="${esc(self)}">${icon("copy")} คัดลอก</button><a class="btn sm" href="${esc(self)}" target="_blank">${icon("link")} เปิดดู</a><button class="btn sm" data-pr1>${icon("print")} พิมพ์ QR ติดโต๊ะ</button></div></div></div></div></div>
+    <div class="card"><div class="card-h"><h3>🛵 ลิงก์สั่งออนไลน์ / สั่งกลุ่ม (นอกร้าน)</h3></div><div class="card-b">
+      <label class="check"><input type="checkbox" data-oo ${cfg.onlineOrder ? "checked" : ""}> เปิดให้ลูกค้าเปิดกลุ่มสั่งเอง (ส่งต่อให้เพื่อนได้)</label>
+      <div class="row wrap" style="margin:6px 0"><label class="check"><input type="checkbox" data-ap ${cfg.allowPickup ? "checked" : ""}> มารับเองได้</label><label class="check"><input type="checkbox" data-ad ${cfg.allowDelivery ? "checked" : ""}> ให้ร้านจัดส่งได้</label></div>
+      <div class="link-box"><div class="lb-qr" data-q2></div><div class="grow"><input class="input" readonly value="${esc(online)}"><div class="row wrap" style="margin-top:8px"><button class="btn sm" data-cp="${esc(online)}">${icon("copy")} คัดลอก</button><a class="btn sm" href="${esc(online)}" target="_blank">${icon("link")} เปิดดู</a><a class="btn sm" target="_blank" href="${esc(lineShare(online, "สั่งอาหาร " + (cfg.shopName || "")))}">ส่งเข้า LINE</a></div></div></div>
+      <label class="field" style="margin-top:12px"><span>เงื่อนไขค่าจัดส่ง (ลูกค้าต้องกดยอมรับ)</span><textarea class="input" rows="3" data-terms>${esc(cfg.deliveryTerms)}</textarea></label>
+      <div class="grid g2"><label class="field"><span>ข้อความแจ้งลูกค้า (ไม่บังคับ)</span><input class="input" data-onote value="${esc(cfg.onlineNote)}" placeholder="เช่น ส่งเฉพาะในเมือง · ตัดรอบ 10 โมง"></label><label class="field"><span>สั่งล่วงหน้าได้ไม่เกิน (วัน)</span><input class="input num" data-maxd inputmode="numeric" value="${cfg.maxDays}"></label></div></div></div></div>
+    ${ed ? `<div class="row wrap"><button class="btn primary" data-osave>${icon("check")} บันทึกการตั้งค่า</button><button class="btn ghost danger-t" data-onew>เปลี่ยนลิงก์ใหม่ (ลิงก์เก่าใช้ไม่ได้)</button></div>` : `<div class="muted small">แก้ไขการตั้งค่าได้เฉพาะผู้ดูแล POS</div>`}
+    ${!cfg.qrReady ? `<div class="info-box warn-box" style="margin-top:12px">ยังไม่ได้ตั้งค่าบัญชีรับเงิน QR — ลูกค้าจะสั่งไม่ได้จนกว่าจะตั้งที่ “เมนู & ตั้งค่า POS → รับเงิน & บัญชี”</div>` : ""}`;
+  $$("[data-cp]", body).forEach(b => { b.onclick = () => shareLink(b.dataset.cp, "สั่งอาหาร"); });
+  const qr = async (sel, url) => { try { const r = await bapi("POST", "/pos/qr-text", { text: url }); const e = $(sel, body); if (e) e.innerHTML = r.svg; return r.svg; } catch (e) { return ""; } };
+  const s1 = qr("[data-q1]", self); qr("[data-q2]", online);
+  $("[data-pr1]", body).onclick = async () => { const svg = await s1; printHTML("QR สั่งอาหาร", `<div class="tq"><div class="tq-s">${esc(cfg.shopName || "")}</div><div class="tq-t">สแกนเพื่อสั่งอาหาร</div><div class="tq-q">${svg}</div><div class="tq-h">สั่ง → สแกนจ่าย → รับเลขคิว</div><div class="tq-h">Scan to order · ສະແກນສັ່ງອາຫານ</div></div>`,
+    `.tq{text-align:center;padding:10mm;border:2px dashed #999;border-radius:6mm;width:120mm;margin:10mm auto}.tq-s{font-size:22px;font-weight:700}.tq-t{font-size:28px;font-weight:800;margin:4mm 0}.tq-q svg{width:90mm;height:90mm}.tq-h{font-size:14px;color:#444;margin-top:2mm}`); };
+  if (!ed) { $$("input,textarea", body).forEach(x => { if (!x.readOnly) x.disabled = true; }); return; }
+  $("[data-osave]", body).onclick = e => withBtn(e.currentTarget, async () => {
+    await bapi("PUT", "/pos/config", { selfOrder: $("[data-so]", body).checked, onlineOrder: $("[data-oo]", body).checked, allowPickup: $("[data-ap]", body).checked, allowDelivery: $("[data-ad]", body).checked,
+      deliveryTerms: $("[data-terms]", body).value, onlineNote: $("[data-onote]", body).value, maxDays: $("[data-maxd]", body).value });
+    S.posBoot = null; toast("บันทึกแล้ว"); rr(); }).catch(() => {});
+  $("[data-onew]", body).onclick = async () => { if (!await confirmBox("เปลี่ยนลิงก์ใหม่? ลิงก์/QR เดิมที่แจกไปจะใช้ไม่ได้ (ลิงก์กลุ่มที่เปิดอยู่ยังใช้ได้)", { danger: true, okText: "เปลี่ยน" })) return; await bapi("PUT", "/pos/config", { newOrderKey: true }); S.posBoot = null; toast("เปลี่ยนลิงก์แล้ว"); rr(); };
+}
+function posRoundModal(boot, after) {
+  const cfg = boot.config, pin = { lat: null, lng: null };
+  const m = openModal({ title: "สร้างรอบสั่ง (ส่งลิงก์ให้ลูกค้าเข้ามาสั่ง)", size: "lg", body: `<div class="grid g2"><label class="field"><span>ชื่อรอบ <em>*</em></span><input class="input" name="title" placeholder="เช่น รอบส่งวันเสาร์ · ออฟฟิศ ABC"></label>
+      <label class="field"><span>รับของแบบ</span><select class="input" name="fulfil">${opt("pickup", "มารับเองที่ร้าน")}${opt("delivery", "ร้านจัดส่ง")}</select></label>
+      <label class="field"><span>วันที่รับ/ส่ง <em>*</em></span><input class="input" type="date" name="date" value="${today()}" min="${today()}"></label><label class="field"><span>เวลา (ไม่บังคับ)</span><input class="input" type="time" name="time"></label>
+      <label class="field"><span>ผู้ติดต่อ/ผู้รับของ (ไม่บังคับ)</span><input class="input" name="hostName"></label><label class="field"><span>เบอร์โทร (ไม่บังคับ)</span><input class="input" name="hostPhone" inputmode="tel"></label></div>
+    <div data-dlv hidden><label class="field"><span>ที่อยู่ / จุดส่ง</span><textarea class="input" name="address" rows="2"></textarea></label><div data-mapw></div></div>
+    <label class="field" style="margin-top:10px"><span>หมายเหตุถึงลูกค้า</span><input class="input" name="note" placeholder="เช่น ปิดรับสั่ง 10:00"></label>`,
+    foot: `<button class="btn" data-close>ยกเลิก</button><button class="btn primary" data-ok>${icon("check")} สร้างลิงก์</button>` });
+  const sel = $("[name=fulfil]", m.el); let mapOn = false;
+  sel.onchange = () => { const d = sel.value === "delivery"; $("[data-dlv]", m.el).hidden = !d; if (d && !mapOn) { mapOn = true; mapPicker($("[data-mapw]", m.el), pin, null); } };
+  const ok = $("[data-ok]", m.el); ok.onclick = () => withBtn(ok, async () => { const f = formData(m.el);
+    const r = await bapi("POST", "/pos/groups", { ...f, lat: pin.lat, lng: pin.lng }); m.close(); after();
+    const url = pubBase() + "/g/" + r.code; posGroupModal(r.id, boot, after, url); }).catch(() => {});
+}
+async function posGroupModal(id, boot, after, justCreated) {
+  const d = await bapi("GET", "/pos/groups/" + id), g = d.group, url = pubBase() + "/g/" + g.code, os = d.orders;
+  const OST = { pending: ["รอตรวจสลิป", "info"], paid: ["ยืนยันแล้ว", "good"], prepared: ["ยืนยันแล้ว", "good"], refunded: ["คืนเงินบางส่วน", "violet"], rejected: ["ไม่รับ", "bad"], cancelled: ["ยกเลิก", "bad"] };
+  const can = boot.canSell;
+  const m = openModal({ title: esc(gTitle(g)), size: "lg", body: `${justCreated ? `<div class="info-box ok" style="margin-bottom:12px">สร้างลิงก์แล้ว — ส่งลิงก์นี้ให้ลูกค้า/กลุ่มไลน์ได้เลย</div>` : ""}
+    <div class="g-status"><span class="chip ${(GSTAT[g.status] || ["", ""])[1]}">${gStatLabel(g)}</span>${g.doneBy ? ` <span class="small muted">โดย ${esc(g.doneBy)}</span>` : ""}${g.cancelReason ? ` <span class="small neg">${esc(g.cancelReason)}</span>` : ""}</div>
+    <div class="g-info"><div><span>รับของ</span><b>${g.fulfil === "delivery" ? "🛵 ร้านจัดส่ง (ค่าส่งเก็บปลายทางกับแมส)" : "🏪 มารับเองที่ร้าน"}</b></div><div><span>วันที่</span><b>${thDate(g.date)}${g.time ? " เวลา " + esc(g.time) : ""}</b></div>
+      ${g.hostName ? `<div><span>ผู้เปิดกลุ่ม/ผู้รับ</span><b>${esc(g.hostName)}${g.hostPhone ? ` · <a href="tel:${esc(g.hostPhone)}">${esc(g.hostPhone)}</a>` : ""}</b></div>` : ""}
+      ${g.address ? `<div><span>ที่อยู่</span><b>${esc(g.address)}</b></div>` : ""}${g.lat != null ? `<div><span>พิกัด</span><b><a href="${mapsLink(g.lat, g.lng)}" target="_blank">📍 เปิดใน Google Maps</a></b></div>` : ""}${g.note ? `<div><span>หมายเหตุ</span><b>${esc(g.note)}</b></div>` : ""}</div>
+    <div class="row wrap" style="margin:10px 0"><input class="input grow" readonly value="${esc(url)}" style="min-width:200px"><button class="btn sm" data-gcp>${icon("copy")} คัดลอก/แชร์</button><a class="btn sm" target="_blank" href="${esc(lineShare(url, "สั่งอาหารด้วยกัน: " + gTitle(g)))}">ส่งเข้า LINE</a><a class="btn sm" href="${esc(url)}" target="_blank">${icon("link")} เปิดดู</a></div>
+    <div class="section-t">ออเดอร์ ${d.sum.count} รายการ · รวม <b>฿${fmt(d.sum.total)}</b></div>
+    <div class="g-orders">${os.map(o => `<div class="g-ord ${o.status}"><div class="row"><div class="grow"><b>${esc(o.custName)}</b>${o.custPhone ? ` <a class="small" href="tel:${esc(o.custPhone)}">${esc(o.custPhone)}</a>` : ""} <span class="chip ${(OST[o.status] || ["", ""])[1]}">${(OST[o.status] || [o.status])[0]}</span></div><b>฿${fmt(o.total)}</b></div>
+        <div class="small">${o.items.map(i => `${i.qty}× ${esc(i.name)}${i.type ? " (" + esc(i.type) + ")" : ""}${(i.addons || []).map(a => " +" + esc(a.name) + "×" + a.qty).join("")}${i.note ? " 📝" + esc(i.note) : ""}`).join(" · ")}${o.note ? ` · 📝 ${esc(o.note)}` : ""}</div>
+        ${o.status === "rejected" ? `<div class="small neg">${esc(o.cancelReason)}</div>` : ""}
+        <div class="row wrap" style="margin-top:6px">${o.hasSlip ? `<img class="g-slip" data-gslip="${o.id}" src="${authUrl("/pos/orders/" + o.id + "/slip")}" alt="สลิป">` : ""}${o.status === "pending" && g.status === "open" && can ? `<button class="btn sm ghost danger-t" data-grej="${o.id}">สลิปไม่ถูก / ไม่รับ</button>` : ""}${["paid", "prepared", "refunded"].includes(o.status) && can ? `<button class="btn sm ghost danger-t" data-gref="${o.id}">คืนเงิน/ยกเลิก</button>` : ""}</div></div>`).join("") || `<div class="muted">ยังไม่มีใครสั่ง</div>`}</div>
+    ${["accepted", "shipping"].includes(g.status) && can ? `<label class="field" style="margin-top:12px"><span>ลิงก์ติดตามการจัดส่ง (เช่น ลิงก์จาก Lalamove / Grab / LINE MAN)</span><div class="row"><input class="input grow" data-gtrk value="${esc(g.trackingUrl)}" placeholder="https://..."><button class="btn sm" data-gtrks>บันทึก</button></div></label>` : g.trackingUrl ? `<div style="margin-top:10px"><a href="${esc(g.trackingUrl)}" target="_blank">🔗 ลิงก์ติดตามการจัดส่ง</a></div>` : ""}`,
+    foot: `<div class="left"><button class="btn" data-gprint>${icon("print")} สรุปยอด + สลิป</button>${g.status === "open" && can ? `<button class="btn ghost danger-t" data-gcancel>ยกเลิกลิงก์</button>` : ""}</div>
+      ${g.status === "open" && can ? `<button class="btn primary" data-gacc>${icon("check")} รับออเดอร์ทั้งหมด (ปิดรับสั่ง)</button>` : ""}
+      ${g.status === "accepted" && can ? `<button class="btn primary" data-gship>${g.fulfil === "delivery" ? "🛵 ส่งของแล้ว" : "🏪 พร้อมให้มารับ"}</button>` : ""}
+      ${["accepted", "shipping"].includes(g.status) && can ? `<button class="btn" data-gdone>${icon("check")} ปิดงาน (ส่ง/รับสำเร็จ)</button>` : ""}` });
+  const el = m.el, reopen = () => { m.close(); after(); posGroupModal(id, boot, after); };
+  $("[data-gcp]", el).onclick = () => shareLink(url, "สั่งอาหารด้วยกัน: " + gTitle(g));
+  $$("[data-gslip]", el).forEach(i => { i.onclick = () => { const list = os.filter(o => o.hasSlip); lightbox(list.map(o => ({ url: authUrl("/pos/orders/" + o.id + "/slip"), name: "สลิป " + o.custName + " ฿" + fmt(o.total) })), list.findIndex(o => o.id === i.dataset.gslip)); }; });
+  $$("[data-grej]", el).forEach(b => { b.onclick = () => { m.close(); posRejectModal(os.find(o => o.id === b.dataset.grej), () => { after(); posGroupModal(id, boot, after); }); }; });
+  $$("[data-gref]", el).forEach(b => { b.onclick = () => { m.close(); posCancelModal(os.find(o => o.id === b.dataset.gref), () => { after(); posGroupModal(id, boot, after); }); }; });
+  const acc = $("[data-gacc]", el); if (acc) acc.onclick = async () => { const pend = os.filter(o => o.status === "pending");
+    if (!await confirmBox(`รับออเดอร์ทั้งหมด ${d.sum.count} รายการ รวม ฿${fmt(d.sum.total)}?<br><span class="small muted">ตรวจสลิปครบแล้ว (${pend.length} สลิปรอยืนยัน) · ลิงก์จะปิดรับสั่ง ลูกค้าจะเห็นสถานะ “กำลังจัดทำ” · ยอดเข้ารายรับอัตโนมัติ</span>`, { okText: "รับออเดอร์" })) return;
+    try { await bapi("POST", "/pos/groups/" + id + "/accept"); toast("รับออเดอร์แล้ว"); reopen(); } catch (e) { toast(e.message, "bad"); } };
+  const sh = $("[data-gship]", el); if (sh) sh.onclick = () => withBtn(sh, async () => { const t = $("[data-gtrk]", el); await bapi("POST", "/pos/groups/" + id + "/ship", { trackingUrl: t ? t.value.trim() : "" }); toast("อัปเดตสถานะแล้ว"); reopen(); }).catch(() => {});
+  const ts = $("[data-gtrks]", el); if (ts) ts.onclick = () => withBtn(ts, async () => { await bapi("PUT", "/pos/groups/" + id, { trackingUrl: $("[data-gtrk]", el).value.trim() }); toast("บันทึกลิงก์ติดตามแล้ว"); }).catch(() => {});
+  const dn = $("[data-gdone]", el); if (dn) dn.onclick = async () => { if (!await confirmBox("ปิดงานลิงก์นี้? (ส่งของ/ลูกค้ารับของเรียบร้อย) หลังปิด ลิงก์จะดูได้อย่างเดียว", { okText: "ปิดงาน" })) return; try { await bapi("POST", "/pos/groups/" + id + "/done"); toast("ปิดงานแล้ว"); reopen(); } catch (e) { toast(e.message, "bad"); } };
+  const cn = $("[data-gcancel]", el); if (cn) cn.onclick = () => { m.close(); const mm = openModal({ title: "ยกเลิกลิงก์ " + esc(gTitle(g)), body: `<label class="field"><span>เหตุผล (ลูกค้าจะเห็น) <em>*</em></span><input class="input" data-r placeholder="เช่น ของหมด / ร้านปิด"></label><div class="info-box warn-box" style="margin-top:8px">ลูกค้าที่โอนเงินแล้ว ร้านต้องโอนคืนเอง</div>`, foot: `<button class="btn" data-close>ปิด</button><button class="btn danger" data-ok>ยกเลิกลิงก์</button>` });
+    const ok = $("[data-ok]", mm.el); ok.onclick = () => withBtn(ok, async () => { await bapi("POST", "/pos/groups/" + id + "/cancel", { reason: $("[data-r]", mm.el).value.trim() }); mm.close(); toast("ยกเลิกแล้ว"); after(); }).catch(() => {}); };
+  $("[data-gprint]", el).onclick = () => {
+    const ok = os.filter(o => !["rejected", "cancelled"].includes(o.status));
+    printHTML("สรุปออเดอร์ " + gTitle(g), `<h2>${esc(boot.config.shopName || "")} · ${esc(gTitle(g))}</h2><div>${g.fulfil === "delivery" ? "จัดส่ง" : "มารับเอง"} · ${thDate(g.date)} ${esc(g.time)}${g.hostName ? " · ผู้ติดต่อ " + esc(g.hostName) + " " + esc(g.hostPhone || "") : ""}</div>${g.address ? `<div>ที่อยู่: ${esc(g.address)}</div>` : ""}${g.lat != null ? `<div>แผนที่: ${mapsLink(g.lat, g.lng)}</div>` : ""}
+      <table><thead><tr><th>#</th><th>ชื่อ</th><th>รายการ</th><th class="n">ยอด</th><th>สถานะ</th></tr></thead><tbody>${os.map((o, i) => `<tr class="${o.status}"><td>${i + 1}</td><td>${esc(o.custName)}<br><small>${esc(o.custPhone || "")}</small></td><td>${o.items.map(it => `${it.qty}× ${esc(it.name)}${it.type ? " (" + esc(it.type) + ")" : ""}${(it.addons || []).map(a => " +" + esc(a.name) + "×" + a.qty).join("")}${it.note ? " 📝" + esc(it.note) : ""}`).join("<br>")}</td><td class="n">${fmt(o.total)}</td><td>${(OST[o.status] || [o.status])[0]}</td></tr>`).join("")}</tbody>
+      <tfoot><tr><td colspan="3">รวม ${ok.length} ออเดอร์ (ไม่นับที่ไม่รับ)</td><td class="n">${fmt(d.sum.total)}</td><td></td></tr></tfoot></table>
+      <h3>สลิปการโอน</h3><div class="slips">${os.filter(o => o.hasSlip).map(o => `<figure><img src="${authUrl("/pos/orders/" + o.id + "/slip")}"><figcaption>${esc(o.custName)} · ฿${fmt(o.total)} · ${(OST[o.status] || [o.status])[0]}</figcaption></figure>`).join("")}</div>`,
+      `body{font-size:13px}table{width:100%;border-collapse:collapse;margin:10px 0}th,td{border:1px solid #ccc;padding:5px;vertical-align:top;text-align:left}.n{text-align:right}tr.rejected td{color:#b00;text-decoration:line-through}tfoot td{font-weight:700}.slips{display:flex;flex-wrap:wrap;gap:8px}figure{margin:0;width:45mm;break-inside:avoid}figure img{width:100%;border:1px solid #ddd}figcaption{font-size:11px}`);
+  };
 }
 /* ---------- เมนู & ตั้งค่า POS (ผู้ดูแล POS) ---------- */
 // อ่าน QR จากรูป: ย่อรูปเป็นขาวดำในเครื่อง แล้วให้เซิร์ฟเวอร์ถอดรหัส (ใช้ได้กับ Safari บน iPhone/iPad)
@@ -2733,6 +2916,13 @@ BRANCH_PAGES.posmenu = { title: () => "เมนู & ตั้งค่า POS"
         <div data-mqinfo></div>
         <details style="margin-top:10px"><summary class="muted small" style="cursor:pointer">ใส่ข้อความ QR เอง (ไม่จำเป็น)</summary><label class="field" style="margin-top:6px"><span>ข้อมูล QR ร้านค้า (ข้อความ)</span><textarea class="input" rows="2" data-mqtxt placeholder="000201010211...">${""}</textarea></label></details></div>
       <div class="row" style="margin-top:12px"><button class="btn primary" data-qsave>${icon("check")} บันทึกบัญชีรับเงิน</button>${cfg.qrReady ? `<button class="btn" data-qtest>ทดสอบ QR ฿1</button>` : ""}</div></div></div>
+      <div class="card"><div class="card-h"><h3>เทมเพลตชำระเงิน (กรอบ QR)</h3></div><div class="card-b"><div class="muted small" style="margin-bottom:10px">อัปโหลดรูปกรอบ/ดีไซน์ของร้าน ระบบจะวาง QR จ่ายเงินลงบนรูปตามตำแหน่งที่ตั้ง — ใช้ทั้งหน้าจ่ายเงิน จอลูกค้า และรูป QR ที่ลูกค้าดาวน์โหลด (ไม่อัปโหลด = ใช้แบบมาตรฐาน)</div>
+        <div class="fr-ed"><div class="fr-prev" data-frprev><div class="muted small">กำลังโหลด…</div></div>
+          <div class="fr-ctl"><div class="row wrap"><label class="btn ${cfg.frame ? "" : "primary"}">${icon("upload")} ${cfg.frame ? "เปลี่ยนรูปเทมเพลต" : "อัปโหลดรูปเทมเพลต"}<input type="file" accept="image/*" data-frimg hidden></label>${cfg.frame ? `<button class="btn ghost danger-t" data-frdel>${icon("trash")} ลบ (ใช้แบบมาตรฐาน)</button>` : ""}</div>
+            <div data-frpos ${cfg.frame ? "" : "hidden"}><label class="field"><span>ตำแหน่งแนวนอน <b data-frxv></b>%</span><input type="range" min="0" max="100" step="0.5" data-frx></label>
+              <label class="field"><span>ตำแหน่งแนวตั้ง <b data-fryv></b>%</span><input type="range" min="0" max="100" step="0.5" data-fry></label>
+              <label class="field"><span>ขนาด QR <b data-frsv></b>% ของความกว้างรูป</span><input type="range" min="10" max="100" step="0.5" data-frs></label>
+              <button class="btn primary" data-frsave>${icon("check")} บันทึกตำแหน่ง</button></div></div></div></div></div>
       <div class="card"><div class="card-h"><h3>ลงบัญชีอัตโนมัติ</h3></div><div class="card-b"><label class="check"><input type="checkbox" data-auto ${cfg.autoIncome ? "checked" : ""}> สร้าง “รายรับ” จากยอดขายทุกวันให้อัตโนมัติ (1 เอกสารต่อวันต่อช่องทาง · ยกเลิก/คืนเงินแล้วยอดปรับเอง)</label>
         <div class="grid g3" style="margin-top:12px"><label class="field"><span>หมวดรายรับ</span><select class="input" data-icat>${opt("", "อัตโนมัติ (หมวดที่มีคำว่า ขาย/อาหาร)")}${incCats.map(n => opt(n, n, n === cfg.incomeCategory)).join("")}</select></label>
           <label class="field"><span>ช่องทางเมื่อจ่าย QR</span><select class="input" data-chq>${opt("", "อัตโนมัติ (โอน/พร้อมเพย์)")}${boot.channels.map(n => opt(n, n, n === cfg.chQr)).join("")}</select></label>
@@ -2753,6 +2943,19 @@ BRANCH_PAGES.posmenu = { title: () => "เมนู & ตั้งค่า POS"
         else toast("อ่านได้ แต่ QR นี้ไม่ใช่ QR รับเงิน (Thai QR) — ลองใช้รูป QR รับเงินจากแอปธนาคาร", "bad");
       } catch (er) { toast(er.message, "bad"); } finally { lbl.classList.remove("loading"); } };
     $("[data-mqimg]", body).onchange = onQrImg; $("[data-mqimg2]", body).onchange = onQrImg;
+    // เทมเพลตชำระเงิน
+    let fr = cfg.frame ? { ...cfg.frame } : null, frSvg = "", frNew = null;
+    const frDraw = () => { const pv = $("[data-frprev]", body); if (!pv) return;
+      const f = frNew ? { url: frNew, x: fr.x, y: fr.y, size: fr.size } : fr;
+      pv.innerHTML = qrFramed(frSvg || "", f, "fr-qf");
+      if (f) { $("[data-frxv]", body).textContent = f.x; $("[data-fryv]", body).textContent = f.y; $("[data-frsv]", body).textContent = f.size; } };
+    (async () => { try { frSvg = cfg.qrReady ? (await bapi("POST", "/pos/qr", { amount: 1, preview: true })).svg : (await bapi("POST", "/pos/qr-text", { text: "SAMPLE QR" })).svg; } catch (e) {} frDraw(); })();
+    if (fr) { $("[data-frx]", body).value = fr.x; $("[data-fry]", body).value = fr.y; $("[data-frs]", body).value = fr.size; }
+    [["frx", "x"], ["fry", "y"], ["frs", "size"]].forEach(([k, p]) => { const r = $(`[data-${k}]`, body); r.oninput = () => { if (!fr) return; fr[p] = num(r.value); frDraw(); }; });
+    $("[data-frimg]", body).onchange = async e => { const f = e.target.files[0]; e.target.value = ""; if (!f) return; const lbl = e.target.closest("label"); lbl.classList.add("loading");
+      try { const img = await resizeToDataUrl(f, 1600, .9); await bapi("PUT", "/pos/frame", { image: img, x: fr ? fr.x : 50, y: fr ? fr.y : 50, size: fr ? fr.size : 45 }); S.posBoot = null; toast("อัปโหลดเทมเพลตแล้ว — เลื่อนปรับตำแหน่ง QR ให้พอดีกรอบ แล้วกดบันทึก"); rr(); } catch (er) { toast(er.message, "bad"); } finally { lbl.classList.remove("loading"); } };
+    const fd = $("[data-frdel]", body); if (fd) fd.onclick = async () => { if (!await confirmBox("ลบเทมเพลตชำระเงิน แล้วกลับไปใช้แบบมาตรฐาน?", { danger: true, okText: "ลบ" })) return; await bapi("PUT", "/pos/frame", { image: "" }); S.posBoot = null; toast("ลบแล้ว"); rr(); };
+    $("[data-frsave]", body).onclick = e => withBtn(e.currentTarget, async () => { await bapi("PUT", "/pos/frame", { x: fr.x, y: fr.y, size: fr.size }); S.posBoot = null; toast("บันทึกตำแหน่งแล้ว"); }).catch(() => {});
     $("[data-qsave]", body).onclick = e => withBtn(e.currentTarget, async () => { const b2 = { qrMode: mode };
       if (mode === "promptpay") b2.promptpayId = $("[data-ppid]", body).value; if (mode === "merchant" && $("[data-mqtxt]", body).value.trim()) b2.merchantTemplate = $("[data-mqtxt]", body).value.trim();
       await bapi("PUT", "/pos/config", b2); toast("บันทึกบัญชีรับเงินแล้ว"); rr(); }).catch(() => {});
@@ -2867,26 +3070,281 @@ BRANCH_PAGES.posreport = { title: () => "รายงานขาย POS", nav: 
   const ch = $("[data-rch]", c); if (ch) barChart(ch, r.days.map(d => ({ ...d, key: d.date, income: d.total })), [{ k: "income", label: "ยอดขาย", color: "#257de0" }], d => thDate(d.key, true).replace(/\s\d+$/, ""), d => thDate(d.key));
 } };
 /* ---------- จอลูกค้า (ไม่ต้องล็อกอิน) ---------- */
+const DISP_L = {
+  th: { ready: "✅ เสร็จแล้ว รับได้เลย", wait: "⏳ กำลังทำ", scan: "สแกนเพื่อชำระเงิน", total: "รวม", thanks: "ขอบคุณค่ะ", yourQ: "เลขคิวของคุณ", change: "เงินทอน", conn: "กำลังเชื่อมต่อ…" },
+  en: { ready: "✅ Ready for pickup", wait: "⏳ Preparing", scan: "Scan to pay", total: "Total", thanks: "Thank you", yourQ: "Your queue number", change: "Change", conn: "Connecting…" },
+  my: { ready: "✅ ပြီးပါပြီ ယူနိုင်ပါပြီ", wait: "⏳ ချက်နေသည်", scan: "ငွေပေးရန် စကင်ဖတ်ပါ", total: "စုစုပေါင်း", thanks: "ကျေးဇူးတင်ပါတယ်", yourQ: "သင့်တန်းစီနံပါတ်", change: "ပြန်အမ်းငွေ", conn: "ချိတ်ဆက်နေသည်…" },
+  lo: { ready: "✅ ແລ້ວ ຮັບໄດ້ເລີຍ", wait: "⏳ ກຳລັງເຮັດ", scan: "ສະແກນເພື່ອຈ່າຍເງິນ", total: "ລວມ", thanks: "ຂອບໃຈ", yourQ: "ເລກຄິວຂອງທ່ານ", change: "ເງິນທອນ", conn: "ກຳລັງເຊື່ອມຕໍ່…" } };
+// จอลูกค้า: ภาษาไทยอย่างเดียว เว้นแต่ลูกค้ากดเปลี่ยนภาษาเอง (กลับเป็นไทยเองหลังขายบิลถัดไป)
 async function renderDisplay(key) {
   const app = $("#app"); document.title = "จอลูกค้า";
-  app.innerHTML = `<div class="disp" data-disp><div class="muted" style="margin:auto">กำลังเชื่อมต่อ…</div></div>`;
-  let last = "";
+  let lang = "th", last = "", lastMode = "";
+  const L = k => (DISP_L[lang] || DISP_L.th)[k];
+  app.innerHTML = `<div class="disp" data-disp><div class="muted" style="margin:auto">${L("conn")}</div></div>`;
+  const draw = d => {
+    const s = d.state, q = d.queue;
+    const board = `<div class="disp-board"><div class="db-col ready"><div class="db-h">${L("ready")}</div><div class="db-nums">${q.ready.map(n => `<span>${esc(n)}</span>`).join("") || `<em>—</em>`}</div></div>
+      <div class="db-col wait"><div class="db-h">${L("wait")}</div><div class="db-nums">${q.waiting.map(n => `<span>${esc(n)}</span>`).join("") || `<em>—</em>`}</div></div></div>`;
+    const head = `<div class="disp-head">${d.logo ? `<img src="${esc(d.logo)}">` : ""}<b>${esc(d.shop)}</b><div class="disp-lang">${[["th", "ไทย"], ["en", "EN"], ["my", "မြန်မာ"], ["lo", "ລາວ"]].map(([k, l]) => `<button data-dl="${k}" class="${lang === k ? "on" : ""}">${l}</button>`).join("")}</div></div>`;
+    let main;
+    if (s.mode === "pay") main = `<div class="disp-pay"><div class="dp-t">${L("scan")}</div>${d.frame ? `<div class="dp-frame">${qrFramed(s.svg, d.frame)}</div>` : `<div class="dp-qr">${s.svg}</div>`}<div class="dp-amt">฿${fmt(s.amount)}</div></div>`;
+    else if (s.mode === "cart") main = `<div class="disp-cart"><div class="dc-list">${s.items.map(i => `<div class="dc-row"><span>${i.qty}× ${esc(i.name)}</span><b>${fmt(i.total)}</b></div>`).join("")}</div><div class="dc-tot"><span>${L("total")}</span><b>฿${fmt(s.amount)}</b></div></div>`;
+    else if (s.mode === "done") main = `<div class="disp-done"><div>${L("thanks")}</div><div class="dd-l">${L("yourQ")}</div><div class="dd-q">${esc(s.queueNo)}</div>${s.change != null ? `<div class="dd-c">${L("change")} ฿${fmt(s.change)}</div>` : ""}</div>`;
+    else main = "";
+    $("[data-disp]").innerHTML = head + (main ? `<div class="disp-body"><div class="disp-main">${main}</div>${board}</div>` : `<div class="disp-body idle">${board}</div>`);
+    $$("[data-dl]").forEach(b => { b.onclick = () => { lang = b.dataset.dl; draw(d); }; });
+  };
   const tick = async () => {
     if (location.hash.indexOf("#/display/") !== 0) { clearInterval(S.dispTimer); S.dispTimer = null; return; }
     let d; try { d = await api("GET", "/api/pos-display/" + encodeURIComponent(key), null, { noRedirect: true }); } catch (e) { $("[data-disp]").innerHTML = `<div class="disp-err">${esc(e.message)}</div>`; return; }
-    const sig = JSON.stringify([d.state, d.queue, d.shop]); if (sig === last) return; last = sig;
-    const s = d.state, q = d.queue;
-    const board = `<div class="disp-board"><div class="db-col ready"><div class="db-h">✅ เสร็จแล้ว รับได้เลย<br><small>Ready · ပြီးပါပြီ · ແລ້ວ</small></div><div class="db-nums">${q.ready.map(n => `<span>${esc(n)}</span>`).join("") || `<em>—</em>`}</div></div>
-      <div class="db-col wait"><div class="db-h">⏳ กำลังทำ<br><small>Preparing · ချက်နေသည် · ກຳລັງເຮັດ</small></div><div class="db-nums">${q.waiting.map(n => `<span>${esc(n)}</span>`).join("") || `<em>—</em>`}</div></div></div>`;
-    const head = `<div class="disp-head">${d.logo ? `<img src="${esc(d.logo)}">` : ""}<b>${esc(d.shop)}</b></div>`;
-    let main;
-    if (s.mode === "pay") main = `<div class="disp-pay"><div class="dp-t">สแกนเพื่อชำระเงิน · Scan to pay</div><div class="dp-qr">${s.svg}</div><div class="dp-amt">฿${fmt(s.amount)}</div></div>`;
-    else if (s.mode === "cart") main = `<div class="disp-cart"><div class="dc-list">${s.items.map(i => `<div class="dc-row"><span>${i.qty}× ${esc(i.name)}</span><b>${fmt(i.total)}</b></div>`).join("")}</div><div class="dc-tot"><span>รวม Total</span><b>฿${fmt(s.amount)}</b></div></div>`;
-    else if (s.mode === "done") main = `<div class="disp-done"><div>ขอบคุณค่ะ · Thank you</div><div class="dd-l">เลขคิวของคุณ · Your queue</div><div class="dd-q">${esc(s.queueNo)}</div>${s.change != null ? `<div class="dd-c">เงินทอน ฿${fmt(s.change)}</div>` : ""}</div>`;
-    else main = "";
-    $("[data-disp]").innerHTML = head + (main ? `<div class="disp-body"><div class="disp-main">${main}</div>${board}</div>` : `<div class="disp-body idle">${board}</div>`);
+    if (lastMode === "done" && d.state.mode !== "done") lang = "th"; // ลูกค้าคนถัดไป → กลับเป็นภาษาไทย
+    lastMode = d.state.mode;
+    const sig = JSON.stringify([d.state, d.queue, d.shop, d.frame, lang]); if (sig === last) return; last = sig;
+    draw(d);
   };
   clearInterval(S.dispTimer); await tick(); S.dispTimer = setInterval(tick, 1500);
+}
+/* ===================== หน้าลูกค้า: สั่งเองในร้าน / สั่งออนไลน์ / ลิงก์กลุ่ม (ไม่ต้องล็อกอิน) ===================== */
+const PUB_L = {
+  th: { all: "ทั้งหมด", soldout: "หมด", add: "ใส่ตะกร้า", qty: "จำนวน", type: "แบบ / ขนาด", addons: "เพิ่ม", note: "หมายเหตุถึงร้าน", notePh: "เช่น ไม่เผ็ด", cart: "ตะกร้า", items: "รายการ", checkout: "ชำระเงิน",
+    yourName: "ชื่อของคุณ", yourPhone: "เบอร์โทร", tableName: "ชื่อ / เลขโต๊ะ (ไม่บังคับ)", toPay: "ไปหน้าจ่ายเงิน", total: "ยอดที่ต้องโอน", scan: "สแกน QR นี้ด้วยแอปธนาคาร", save: "บันทึกรูป QR ลงเครื่อง",
+    saveHint: "หรือบันทึกรูป แล้วเปิดแอปธนาคาร → สแกน → เลือกรูปจากอัลบั้ม", paid: "ฉันโอนแล้ว", slip: "แนบสลิปการโอน (บังคับ)", slipChange: "เปลี่ยนรูปสลิป", send: "ส่งออเดอร์", back: "กลับ", empty: "ยังไม่มีรายการ",
+    stPending: "รอร้านยืนยันรับเงิน", stPaid: "กำลังทำอาหาร", stPrepared: "เสร็จแล้ว! รับที่เคาน์เตอร์ได้เลย", stRejected: "ร้านไม่รับออเดอร์", stCancelled: "ยกเลิกแล้ว", stRefunded: "คืนเงินบางส่วน",
+    queue: "เลขคิวของคุณ", orderMore: "สั่งเพิ่ม", myOrders: "ออเดอร์ของฉัน", closed: "ร้านปิดรับออเดอร์ทางลิงก์นี้อยู่", noQr: "ร้านยังไม่ได้ตั้งค่า QR รับเงิน" },
+  en: { all: "All", soldout: "Sold out", add: "Add to cart", qty: "Qty", type: "Type / Size", addons: "Extras", note: "Note to shop", notePh: "e.g. not spicy", cart: "Cart", items: "items", checkout: "Checkout",
+    yourName: "Your name", yourPhone: "Phone", tableName: "Name / table (optional)", toPay: "Go to payment", total: "Amount to pay", scan: "Scan this QR with your banking app", save: "Save QR image",
+    saveHint: "Or save the image, then open your banking app → Scan → choose from photos", paid: "I have paid", slip: "Attach transfer slip (required)", slipChange: "Change slip", send: "Send order", back: "Back", empty: "Cart is empty",
+    stPending: "Waiting for the shop to confirm payment", stPaid: "Cooking now", stPrepared: "Ready! Please pick up at the counter", stRejected: "Order not accepted", stCancelled: "Cancelled", stRefunded: "Partly refunded",
+    queue: "Your queue number", orderMore: "Order more", myOrders: "My orders", closed: "This shop is not taking orders on this link", noQr: "The shop has not set up QR payment" } };
+const PU = { lang: "th" };
+try { PU.lang = localStorage.getItem("pubLang") || "th"; } catch (e) {}
+const PL = k => (PUB_L[PU.lang] || PUB_L.th)[k] || PUB_L.th[k] || k;
+const pName = m => (PU.lang !== "th" && m.names && m.names[PU.lang]) || m.name;
+const lsGet = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const pubLangBtn = () => `<button class="pub-lang" data-plg>${PU.lang === "th" ? "EN" : "ไทย"}</button>`;
+function pubHead(shop, sub) { return `<header class="pub-head" style="--brand:${esc(shop.color || "#1f6feb")}">${shop.logo ? `<img src="${esc(shop.logo)}" alt="">` : `<span class="ph-ini">${esc((shop.shop || "?").slice(0, 1))}</span>`}<div class="grow"><b>${esc(shop.shop)}</b><div class="small">${sub || ""}</div></div>${pubLangBtn()}</header>`; }
+function pubBindLang(root, redraw) { const b = $("[data-plg]", root); if (b) b.onclick = () => { PU.lang = PU.lang === "th" ? "en" : "th"; try { localStorage.setItem("pubLang", PU.lang); } catch (e) {} redraw(); }; }
+const pubGo = p => { history.pushState(null, "", p); render(); };
+window.addEventListener("popstate", () => { if (/^\/(order|online|g)\//.test(location.pathname) || S._pubWas) render(); });
+async function renderPub(kind, code) {
+  S._pubWas = true; document.body.classList.add("pub-body"); const app = $("#app");
+  app.innerHTML = `<div class="pub"><div class="boot"><div class="spinner"></div></div></div>`;
+  clearInterval(S.pubTimer); S.pubTimer = null;
+  try {
+    if (kind === "g") return await pubGroupPage(app, code);
+    const shop = await api("GET", "/api/pub/shop/" + code, null, { noRedirect: true });
+    if (kind === "online") return pubOnlineStart(app, code, shop);
+    return pubSelfPage(app, code, shop);
+  } catch (e) { app.innerHTML = `<div class="pub"><div class="pub-err">${icon("x")}<div>${esc(e.message)}</div></div></div>`; }
+}
+/* ---- เมนู + ตะกร้า (ใช้ร่วมกัน) ---- */
+function pubLineTotal(l) { return r2(l.price * l.qty + (l.addons || []).reduce((a, x) => a + x.price * x.qty, 0)); }
+function pubMenu(root, shop, cart, onCart) {
+  const st = { cat: "" };
+  const cats = [...new Set(shop.menu.map(m => m.category || "อื่นๆ"))].sort((a, b) => { const o = shop.menuCats || [], ia = o.indexOf(a), ib = o.indexOf(b); return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib); });
+  const draw = () => {
+    const list = shop.menu.filter(m => !st.cat || (m.category || "อื่นๆ") === st.cat);
+    root.innerHTML = `<div class="pub-cats">${[["", PL("all")], ...cats.map(x => [x, x])].map(([k, l]) => `<button data-pc="${esc(k)}" class="${st.cat === k ? "on" : ""}">${esc(l)}</button>`).join("")}</div>
+      <div class="pub-grid">${list.map(m => { const left = m.dailyLimit != null ? m.dailyLimit - m.soldToday : null, out = m.soldout || (left != null && left <= 0), inCart = cart.filter(l => l.menuId === m.id).reduce((a, l) => a + l.qty, 0);
+        return `<button class="pub-item ${out ? "out" : ""}" data-pi="${m.id}" ${out ? "disabled" : ""}>${m.img ? `<span class="pi-img" style="background-image:url('${esc(m.img)}')"></span>` : `<span class="pi-img ph">${esc(m.name.slice(0, 2))}</span>`}
+          <span class="pi-name">${esc(pName(m))}</span><span class="pi-price">฿${m.types.length ? fmt(Math.min(...m.types.map(t => t.price))).replace(/\.00$/, "") + "+" : fmt(m.price).replace(/\.00$/, "")}</span>${out ? `<span class="pi-out">${PL("soldout")}</span>` : ""}${inCart ? `<span class="pi-badge">${inCart}</span>` : ""}</button>`; }).join("") || `<div class="muted">—</div>`}</div>`;
+    $$("[data-pc]", root).forEach(b => { b.onclick = () => { st.cat = b.dataset.pc; draw(); }; });
+    $$("[data-pi]", root).forEach(b => { b.onclick = () => pubItemSheet(shop.menu.find(m => m.id === b.dataset.pi), line => { const same = cart.find(l => l.menuId === line.menuId && l.type === line.type && !l.addons.length && !line.addons.length && !l.note && !line.note); if (same) same.qty += line.qty; else cart.push(line); onCart(); draw(); }); });
+  };
+  draw(); return draw;
+}
+function pubItemSheet(m, add) {
+  let qty = 1, type = m.types.length ? m.types[0].name : "", adds = {};
+  const md = openModal({ title: esc(pName(m)), body: `${m.img ? `<div class="pis-img" style="background-image:url('${esc(m.img)}')"></div>` : ""}
+    ${m.types.length ? `<div class="section-t">${PL("type")}</div><div class="pis-opts">${m.types.map((t, i) => `<button data-pt="${i}" class="${i === 0 ? "on" : ""}">${esc(t.name)} <b>฿${fmt(t.price).replace(/\.00$/, "")}</b></button>`).join("")}</div>` : ""}
+    ${m.addons.length ? `<div class="section-t">${PL("addons")}</div><div class="pis-adds">${m.addons.map((a, i) => `<div class="pis-add"><span class="grow">${esc(a.name)} <span class="muted">+฿${fmt(a.price).replace(/\.00$/, "")}</span></span><button data-am="${i}">−</button><b data-av="${i}">0</b><button data-ap="${i}">+</button></div>`).join("")}</div>` : ""}
+    <label class="field" style="margin-top:10px"><span>${PL("note")}</span><input class="input" data-pn placeholder="${PL("notePh")}"></label>
+    <div class="pis-qty"><button data-qm>−</button><b data-qv>1</b><button data-qp>+</button></div>`,
+    foot: `<button class="btn primary pis-ok" data-ok>${PL("add")} · <span data-tot></span></button>` });
+  const el = md.el, unit = () => m.types.length ? m.types.find(t => t.name === type).price : m.price;
+  const tot = () => { $("[data-tot]", el).textContent = "฿" + fmt(unit() * qty + m.addons.reduce((a, x, i) => a + x.price * (adds[i] || 0), 0)); $("[data-qv]", el).textContent = qty; m.addons.forEach((x, i) => { const v = $(`[data-av="${i}"]`, el); if (v) v.textContent = adds[i] || 0; }); };
+  $$("[data-pt]", el).forEach(b => { b.onclick = () => { type = m.types[+b.dataset.pt].name; $$("[data-pt]", el).forEach(x => x.classList.toggle("on", x === b)); tot(); }; });
+  $$("[data-ap]", el).forEach(b => { b.onclick = () => { adds[b.dataset.ap] = (adds[b.dataset.ap] || 0) + 1; tot(); }; });
+  $$("[data-am]", el).forEach(b => { b.onclick = () => { adds[b.dataset.am] = Math.max(0, (adds[b.dataset.am] || 0) - 1); tot(); }; });
+  $("[data-qp]", el).onclick = () => { qty = Math.min(99, qty + 1); tot(); }; $("[data-qm]", el).onclick = () => { qty = Math.max(1, qty - 1); tot(); };
+  $("[data-ok]", el).onclick = () => { add({ menuId: m.id, name: pName(m), type, price: unit(), qty, addons: m.addons.map((a, i) => ({ name: a.name, price: a.price, qty: adds[i] || 0 })).filter(a => a.qty), note: $("[data-pn]", el).value.trim() }); md.close(); toast("✓ " + pName(m)); };
+  tot();
+}
+function pubCartBar(cart, onOpen) {
+  let bar = $(".pub-cartbar"); if (!bar) { bar = document.createElement("div"); bar.className = "pub-cartbar"; $("#app").appendChild(bar); }
+  const n = cart.reduce((a, l) => a + l.qty, 0), t = cart.reduce((a, l) => a + pubLineTotal(l), 0);
+  bar.hidden = !n; bar.innerHTML = `<button data-cb><span class="cb-n">${n}</span><span class="grow">${PL("cart")} · ${n} ${PL("items")}</span><b>฿${fmt(t)}</b><span>${PL("checkout")} →</span></button>`;
+  $("[data-cb]", bar).onclick = onOpen;
+}
+const cartLinesHtml = cart => cart.map((l, i) => `<div class="pc-line"><div class="grow"><b>${esc(l.name)}</b>${l.type ? ` <span class="muted">(${esc(l.type)})</span>` : ""}${l.addons.map(a => ` <span class="chip plain">+${esc(a.name)}×${a.qty}</span>`).join("")}${l.note ? `<div class="small muted">📝 ${esc(l.note)}</div>` : ""}<div class="small">฿${fmt(pubLineTotal(l))}</div></div><div class="pc-q"><button data-lm="${i}">−</button><b>${l.qty}</b><button data-lp="${i}">+</button></div></div>`).join("");
+// ขั้นจ่ายเงิน: ยอด + QR (มีเทมเพลตร้าน) + ปุ่มบันทึกรูป
+function pubPayHtml(q, shop) { return `<div class="pub-pay"><div class="pp-t">${PL("total")}</div><div class="pp-amt">฿${fmt(q.total)}</div><div class="pp-qr">${qrFramed(q.svg, shop.frame)}</div><div class="pp-s">${PL("scan")}</div>
+  <button type="button" class="btn" data-qsave>${icon("download")} ${PL("save")}</button><div class="small muted" style="margin-top:6px">${PL("saveHint")}</div></div>`; }
+function pubBindSave(el, q, shop, label) { $("[data-qsave]", el).onclick = e => withBtn(e.currentTarget, async () => { const blob = await qrPng(q.svg, shop.frame, ["฿" + fmt(q.total), shop.shop + (label ? " · " + label : "")]); await saveBlob(blob, "QR-" + (shop.shop || "pay").replace(/\s+/g, "") + "-" + q.total + ".png"); }).catch(() => {}); }
+/* ---- 1) สั่งเองในร้าน ---- */
+function pubSelfPage(app, key, shop) {
+  const draw = () => {
+    if (!shop.selfOrder) { app.innerHTML = `<div class="pub">${pubHead(shop)}<div class="pub-err">${PL("closed")}</div></div>`; pubBindLang(app, draw); return; }
+    const mine = lsGet("self:" + key, []).filter(x => x.d === shop.today);
+    app.innerHTML = `<div class="pub">${pubHead(shop, PU.lang === "th" ? "สั่งอาหาร · สแกนจ่ายได้เลย" : "Order & pay by QR")}${mine.length ? `<button class="pub-mine" data-mine>🧾 ${PL("myOrders")} (${mine.length})</button>` : ""}<div data-menu></div></div>`;
+    pubBindLang(app, draw);
+    const cart = S.pubCart = S.pubCart || [];
+    const upd = () => pubCartBar(cart, () => pubSelfCheckout(key, shop, cart, () => { upd(); redrawMenu(); }));
+    const redrawMenu = pubMenu($("[data-menu]", app), shop, cart, upd); upd();
+    const mb = $("[data-mine]", app); if (mb) mb.onclick = () => pubSelfStatus(app, key, shop);
+  };
+  draw();
+}
+function pubSelfCheckout(key, shop, cart, after) {
+  let q = null;
+  const md = openModal({ title: PL("cart"), size: "lg", body: `<div data-cl></div><label class="field" style="margin-top:10px"><span>${PL("tableName")}</span><input class="input" data-nm value="${esc(lsGet("pubName", ""))}"></label><div data-pay></div>`,
+    foot: `<button class="btn" data-close>${PL("back")}</button><button class="btn primary" data-go>${PL("toPay")}</button>` });
+  const el = md.el, lines = () => { $("[data-cl]", el).innerHTML = cartLinesHtml(cart) || `<div class="muted">${PL("empty")}</div>`;
+    $$("[data-lp]", el).forEach(b => { b.onclick = () => { cart[b.dataset.lp].qty++; q = null; lines(); after(); }; });
+    $$("[data-lm]", el).forEach(b => { b.onclick = () => { const l = cart[b.dataset.lm]; if (--l.qty < 1) cart.splice(b.dataset.lm, 1); q = null; lines(); after(); if (!cart.length) md.close(); }; });
+    $("[data-pay]", el).innerHTML = ""; const go = $("[data-go]", el); go.textContent = PL("toPay"); go.dataset.step = "1"; };
+  lines();
+  const go = $("[data-go]", el); go.onclick = () => withBtn(go, async () => {
+    if (go.dataset.step === "1") {
+      if (!shop.qrReady) throw new Error(PL("noQr"));
+      q = await api("POST", "/api/pub/shop/" + key + "/quote", { items: cart.map(l => ({ menuId: l.menuId, type: l.type, qty: l.qty, addons: l.addons, note: l.note })) }, { noRedirect: true });
+      $("[data-pay]", el).innerHTML = pubPayHtml(q, shop); pubBindSave(el, q, shop); go.dataset.step = "2"; setTimeout(() => { go.innerHTML = "✓ " + PL("paid"); go.dataset.t = go.innerHTML; $("[data-pay]", el).scrollIntoView({ behavior: "smooth" }); }, 0); return;
+    }
+    const nm = $("[data-nm]", el).value.trim(); lsSet("pubName", nm);
+    const r = await api("POST", "/api/pub/shop/" + key + "/order", { items: cart.map(l => ({ menuId: l.menuId, type: l.type, qty: l.qty, addons: l.addons, note: l.note })), total: q.total, name: nm }, { noRedirect: true });
+    const mine = lsGet("self:" + key, []).filter(x => x.d === shop.today); mine.unshift({ t: r.token, d: shop.today }); lsSet("self:" + key, mine.slice(0, 20));
+    cart.length = 0; md.close(); after(); pubSelfStatus($("#app"), key, shop);
+  }).catch(() => {});
+}
+function pubSelfStatus(app, key, shop) {
+  const bar = $(".pub-cartbar"); if (bar) bar.hidden = true;
+  const ST = { pending: ["stPending", "info"], paid: ["stPaid", "warn"], prepared: ["stPrepared", "good"], rejected: ["stRejected", "bad"], cancelled: ["stCancelled", "bad"], refunded: ["stRefunded", "violet"] };
+  const draw = async () => {
+    const toks = lsGet("self:" + key, []).filter(x => x.d === shop.today).map(x => x.t);
+    let r; try { r = await api("GET", "/api/pub/shop/" + key + "/my?t=" + toks.join(","), null, { noRedirect: true }); } catch (e) { return; }
+    if (!document.body.contains(app) || !/^\/order\//.test(location.pathname)) { clearInterval(S.pubTimer); return; }
+    app.innerHTML = `<div class="pub">${pubHead(shop, PL("myOrders"))}<div class="pub-status">${r.orders.map(o => `<div class="ps-card ${o.status}"><div class="ps-l">${PL("queue")}</div><div class="ps-q">${esc(o.queueNo)}</div>
+        <div class="ps-st chip ${ST[o.status][1]}">${PL(ST[o.status][0])}</div>${o.reason ? `<div class="small neg">${esc(o.reason)}</div>` : ""}
+        <div class="ps-items">${o.items.map(i => `${i.qty}× ${esc(i.name)}${i.type ? " (" + esc(i.type) + ")" : ""}`).join("<br>")}</div><div class="ps-tot">฿${fmt(o.total)}</div></div>`).join("") || `<div class="muted">—</div>`}
+      <button class="btn primary big" data-more>${PL("orderMore")}</button></div></div>`;
+    pubBindLang(app, draw);
+    $("[data-more]", app).onclick = () => { clearInterval(S.pubTimer); pubSelfPage(app, key, shop); };
+  };
+  clearInterval(S.pubTimer); draw(); S.pubTimer = setInterval(() => { if (!$(".modal-bg")) draw(); }, 6000);
+}
+/* ---- 2) เริ่มสั่งออนไลน์ / เปิดกลุ่ม ---- */
+function pubOnlineStart(app, key, shop) {
+  const pin = { lat: null, lng: null };
+  const draw = () => {
+    if (!shop.onlineOrder) { app.innerHTML = `<div class="pub">${pubHead(shop)}<div class="pub-err">${PL("closed")}</div></div>`; pubBindLang(app, draw); return; }
+    const maxD = new Date(Date.parse(shop.today + "T00:00:00Z") + shop.maxDays * 86400000).toISOString().slice(0, 10);
+    const f0 = shop.allowPickup ? "pickup" : "delivery";
+    app.innerHTML = `<div class="pub">${pubHead(shop, "สั่งออนไลน์ / สั่งกลุ่ม")}
+      <div class="pub-card"><h2>เปิดลิงก์สั่งอาหาร</h2><div class="muted">กรอกข้อมูลผู้รับ แล้วระบบจะสร้างลิงก์ให้ <b>ส่งต่อให้เพื่อนในกลุ่มได้</b> — แต่ละคนเลือกเมนูและสแกนจ่ายเฉพาะของตัวเอง</div>${shop.note ? `<div class="info-box" style="margin-top:10px">${esc(shop.note)}</div>` : ""}
+        <div class="grid g2" style="margin-top:14px"><label class="field"><span>ชื่อผู้สั่ง <em>*</em></span><input class="input" data-hn value="${esc(lsGet("pubName", ""))}"></label><label class="field"><span>เบอร์โทรติดต่อ <em>*</em></span><input class="input" data-hp inputmode="tel" value="${esc(lsGet("pubPhone", ""))}"></label></div>
+        <div class="section-t">รับอาหารแบบ</div><div class="pub-ful">${shop.allowPickup ? `<button type="button" data-fu="pickup" class="${f0 === "pickup" ? "on" : ""}">🏪<b>มารับเองที่ร้าน</b></button>` : ""}${shop.allowDelivery ? `<button type="button" data-fu="delivery" class="${f0 === "delivery" ? "on" : ""}">🛵<b>ให้ร้านจัดส่ง</b></button>` : ""}</div>
+        <div class="grid g2"><label class="field"><span>วันที่ต้องการ <em>*</em></span><input class="input" type="date" data-dt value="${shop.today}" min="${shop.today}" max="${maxD}"></label><label class="field"><span>เวลา (ไม่บังคับ)</span><input class="input" type="time" data-tm></label></div>
+        <div data-dlv ${f0 === "delivery" ? "" : "hidden"}><label class="field"><span>ที่อยู่ / จุดสังเกต</span><textarea class="input" rows="2" data-ad placeholder="เช่น ตึก A ชั้น 3 ห้องบัญชี"></textarea></label>
+          <div class="section-t">ปักหมุดจุดส่ง <em class="req">*</em></div><div data-map></div>
+          <div class="pub-recv">📦 คุณคือ <b>ผู้รับอาหาร</b> ของลิงก์นี้ — อาหารของเพื่อนทุกคนที่สั่งผ่านลิงก์จะถูกส่งรวมมาที่ชื่อ เบอร์โทร และพิกัดนี้</div>
+          <div class="pub-terms"><b>เงื่อนไขค่าจัดส่ง</b><div>${esc(shop.terms)}</div><label class="check"><input type="checkbox" data-acc> ฉันรับทราบและยอมรับเงื่อนไขนี้</label></div></div>
+        <button class="btn primary big" data-start style="margin-top:14px;width:100%">สร้างลิงก์ แล้วเริ่มสั่ง →</button></div></div>`;
+    pubBindLang(app, draw);
+    let ful = f0, mapOn = false;
+    const showDlv = () => { $("[data-dlv]", app).hidden = ful !== "delivery"; if (ful === "delivery" && !mapOn) { mapOn = true; mapPicker($("[data-map]", app), pin, shop.center); } };
+    $$("[data-fu]", app).forEach(b => { b.onclick = () => { ful = b.dataset.fu; $$("[data-fu]", app).forEach(x => x.classList.toggle("on", x === b)); showDlv(); }; }); showDlv();
+    const go = $("[data-start]", app); go.onclick = () => withBtn(go, async () => {
+      const body = { hostName: $("[data-hn]", app).value.trim(), hostPhone: $("[data-hp]", app).value.trim(), fulfil: ful, date: $("[data-dt]", app).value, time: $("[data-tm]", app).value, address: $("[data-ad]", app).value.trim(), lat: pin.lat, lng: pin.lng, acceptTerms: $("[data-acc]", app).checked };
+      if (ful === "delivery" && pin.lat == null) throw new Error("กรุณาปักหมุดจุดส่งบนแผนที่ (หรือกด ใช้ตำแหน่งปัจจุบัน)");
+      if (ful === "delivery" && !body.acceptTerms) throw new Error("กรุณาติ๊กยอมรับเงื่อนไขค่าจัดส่ง");
+      lsSet("pubName", body.hostName); lsSet("pubPhone", body.hostPhone);
+      const r = await api("POST", "/api/pub/shop/" + key + "/group", body, { noRedirect: true });
+      const hosts = lsGet("gHost", []); hosts.unshift(r.code); lsSet("gHost", hosts.slice(0, 20));
+      pubGo("/g/" + r.code + "?new=1");
+    }).catch(() => {});
+  };
+  draw();
+}
+/* ---- 3) หน้าลิงก์กลุ่ม ---- */
+async function pubGroupPage(app, code) {
+  let data = null, view = "main";
+  const load = async () => { const toks = lsGet("g:" + code, []); data = await api("GET", "/api/pub/g/" + code + "?t=" + toks.join(","), null, { noRedirect: true }); };
+  await load();
+  const isNew = /new=1/.test(location.search);
+  const draw = () => {
+    const g = data.group, shop = data.shop, open = g.status === "open", ship = g.fulfil === "delivery";
+    const url = location.origin + "/g/" + code, title = g.title || ("สั่งกลุ่มกับ " + g.hostName);
+    const steps = [["open", "เปิดรับสั่ง"], ["accepted", "ร้านรับออเดอร์ · กำลังจัดทำ"], ["shipping", ship ? "กำลังจัดส่ง" : "พร้อมให้มารับ"], ["done", ship ? "ได้รับของแล้ว" : "รับของแล้ว"]];
+    const si = steps.findIndex(s => s[0] === g.status);
+    const mineCnt = data.orders.filter(o => o.mine).length;
+    app.innerHTML = `<div class="pub">${pubHead(shop, esc(title))}
+      ${isNew && open ? `<div class="info-box ok pub-pad">สร้างลิงก์แล้ว! ส่งลิงก์นี้ให้เพื่อนในกลุ่มได้เลย แล้วกด “สั่งของฉัน”</div>` : ""}
+      ${g.status === "cancelled" ? `<div class="pub-banner bad">ลิงก์นี้ถูกยกเลิก${g.cancelReason ? ": " + esc(g.cancelReason) : ""}</div>` : `<div class="pub-steps">${steps.map((s, i) => `<div class="${i < si ? "done" : i === si ? "cur" : ""}"><i>${i < si || g.status === "done" ? "✓" : i + 1}</i><span>${s[1]}</span></div>`).join("")}</div>`}
+      ${g.status === "done" ? `<div class="pub-banner good">จบงานแล้ว ขอบคุณที่สั่งค่ะ 🙏 ${g.doneBy ? `<div class="small">(${esc(g.doneBy)})</div>` : ""}</div>` : ""}
+      <div class="pub-card"><div class="g-info"><div><span>รับอาหาร</span><b>${ship ? "🛵 ร้านจัดส่ง" : "🏪 มารับเองที่ร้าน"}</b></div><div><span>วันที่</span><b>${thDate(g.date)}${g.time ? " · " + esc(g.time) + " น." : ""}</b></div>${g.hostName ? `<div><span>${g.kind === "shop" ? "ผู้ติดต่อ" : "ผู้เปิดกลุ่ม"}</span><b>${esc(g.hostName)}</b></div>` : ""}${g.address ? `<div><span>ที่อยู่</span><b>${esc(g.address)}</b></div>` : ""}${g.note ? `<div><span>หมายเหตุ</span><b>${esc(g.note)}</b></div>` : ""}</div>
+        ${ship ? `<div class="pub-recv">📦 <b>ผู้รับอาหาร:</b> อาหารของทุกคนในลิงก์นี้จะถูกจัดส่งไปที่ <b>${esc(g.hostName || "ผู้เปิดลิงก์")}</b>${g.hostPhoneMasked ? " (" + esc(g.hostPhoneMasked) + ")" : ""} ตามพิกัด/ที่อยู่ที่ผู้เปิดลิงก์ระบุไว้</div>` : ""}
+        ${ship ? `<div class="pub-terms small"><b>ค่าจัดส่ง:</b> ${esc(shop.terms)}</div>` : ""}
+        ${g.trackingUrl && g.status !== "open" ? `<a class="btn primary big" style="width:100%;margin-top:10px" href="${esc(g.trackingUrl)}" target="_blank" rel="noopener">📍 ติดตามการจัดส่ง</a>` : ""}
+        ${g.status === "shipping" ? `<button class="btn good big" style="width:100%;margin-top:10px" data-recv>✅ ${ship ? "ได้รับของแล้ว" : "รับของแล้ว"}</button>` : ""}
+        ${open ? `<div class="pub-share"><button class="btn" data-shr>${icon("link")} แชร์ลิงก์ให้เพื่อน</button><a class="btn" href="${esc(lineShare(url, "มาสั่งอาหารด้วยกัน " + shop.shop + " (" + thDate(g.date) + ") แต่ละคนจ่ายของตัวเองนะ"))}" target="_blank">ส่งเข้า LINE</a></div>` : ""}</div>
+      <div class="pub-card"><div class="row"><h3 class="grow" style="margin:0">ออเดอร์ในกลุ่ม (${data.sum.count})</h3><b>฿${fmt(data.sum.total)}</b></div>
+        ${data.orders.map(o => `<div class="pg-ord ${o.mine ? "mine" : ""} ${o.status}"><div class="row"><b class="grow">${esc(o.name)}${o.mine ? ` <span class="chip info">ของฉัน</span>` : ""}</b><span>฿${fmt(o.total)}</span></div><div class="small">${o.items.map(i => `${i.qty}× ${esc(i.name)}${i.type ? " (" + esc(i.type) + ")" : ""}`).join(" · ")}</div>
+          <div class="small ${o.status === "rejected" ? "neg" : "muted"}">${o.status === "pending" ? "⏳ แนบสลิปแล้ว รอร้านตรวจ" : o.status === "rejected" ? "❌ ร้านไม่รับ: " + esc(o.reason) : ["paid", "prepared", "refunded"].includes(o.status) ? "✅ ร้านยืนยันแล้ว" : esc(o.status)}</div></div>`).join("") || `<div class="muted" style="padding:8px 0">ยังไม่มีใครสั่ง — กด “สั่งของฉัน” ได้เลย</div>`}</div>
+      ${open ? `<div class="pub-bottom"><button class="btn primary big" data-order>🛒 ${mineCnt ? "สั่งเพิ่ม (ของฉัน)" : "สั่งของฉัน"}</button></div>` : ""}</div>`;
+    pubBindLang(app, draw);
+    const sh = $("[data-shr]", app); if (sh) sh.onclick = () => shareLink(url, "มาสั่งอาหารด้วยกัน " + shop.shop);
+    const rv = $("[data-recv]", app); if (rv) rv.onclick = async () => { if (!await confirmBox("ยืนยันว่าได้รับของครบแล้ว? (ลิงก์จะปิดงาน)", { okText: "ได้รับแล้ว" })) return;
+      try { await api("POST", "/api/pub/g/" + code + "/received", { name: lsGet("pubName", "") }, { noRedirect: true }); await load(); draw(); toast("ขอบคุณค่ะ 🙏"); } catch (e) { toast(e.message, "bad"); } };
+    const ob = $("[data-order]", app); if (ob) ob.onclick = () => { view = "menu"; drawMenu(); };
+  };
+  const drawMenu = () => {
+    const shop = data.shop, cart = S.gCart = S.gCart || [];
+    app.innerHTML = `<div class="pub">${pubHead(shop, "เลือกเมนูของคุณ")}<button class="pub-mine" data-bk>← กลับหน้ากลุ่ม</button><div data-menu></div></div>`;
+    pubBindLang(app, drawMenu);
+    const upd = () => pubCartBar(cart, () => pubGroupCheckout(code, data, cart, () => { upd(); redraw(); }, async () => { view = "main"; const b = $(".pub-cartbar"); if (b) b.hidden = true; await load(); draw(); }));
+    const redraw = pubMenu($("[data-menu]", app), shop, cart, upd); upd();
+    $("[data-bk]", app).onclick = () => { view = "main"; const b = $(".pub-cartbar"); if (b) b.hidden = true; draw(); };
+  };
+  draw();
+  clearInterval(S.pubTimer);
+  S.pubTimer = setInterval(async () => { if (!/^\/g\//.test(location.pathname)) { clearInterval(S.pubTimer); return; } if (view !== "main" || $(".modal-bg")) return; const old = JSON.stringify(data); try { await load(); } catch (e) { return; } if (JSON.stringify(data) !== old) draw(); }, 10000);
+}
+function pubGroupCheckout(code, data, cart, after, done) {
+  const g = data.group, shop = data.shop; let q = null, slip = null;
+  const md = openModal({ title: PL("cart"), size: "lg", body: `<div data-cl></div>
+    <div class="grid g2" style="margin-top:10px"><label class="field"><span>${PL("yourName")} <em>*</em></span><input class="input" data-nm value="${esc(lsGet("pubName", ""))}"></label><label class="field"><span>${PL("yourPhone")}</span><input class="input" data-ph inputmode="tel" value="${esc(lsGet("pubPhone", ""))}"></label></div>
+    ${g.fulfil === "delivery" ? `<div class="pub-recv">📦 อาหารของคุณจะถูกจัดส่งรวมไปที่ผู้รับ <b>${esc(g.hostName || "ผู้เปิดลิงก์")}</b>${g.hostPhoneMasked ? " (" + esc(g.hostPhoneMasked) + ")" : ""} ตามพิกัดที่ผู้เปิดลิงก์ปักไว้ — ไม่ได้ส่งแยกถึงคุณ</div><div class="pub-terms small"><b>เงื่อนไขค่าจัดส่ง</b><div>${esc(shop.terms)}</div><label class="check"><input type="checkbox" data-acc> ฉันรับทราบและยอมรับ</label></div>` : ""}
+    <div data-pay></div>`,
+    foot: `<button class="btn" data-close>${PL("back")}</button><button class="btn primary" data-go>${PL("toPay")}</button>` });
+  const el = md.el, go = $("[data-go]", el);
+  const lines = () => { $("[data-cl]", el).innerHTML = cartLinesHtml(cart) || `<div class="muted">${PL("empty")}</div>`;
+    $$("[data-lp]", el).forEach(b => { b.onclick = () => { cart[b.dataset.lp].qty++; reset(); }; });
+    $$("[data-lm]", el).forEach(b => { b.onclick = () => { const l = cart[b.dataset.lm]; if (--l.qty < 1) cart.splice(b.dataset.lm, 1); reset(); if (!cart.length) md.close(); }; }); };
+  const reset = () => { q = null; slip = null; lines(); after(); $("[data-pay]", el).innerHTML = ""; go.textContent = PL("toPay"); go.dataset.step = "1"; };
+  reset();
+  go.onclick = () => withBtn(go, async () => {
+    const nm = $("[data-nm]", el).value.trim(), ph = $("[data-ph]", el).value.trim(), acc = $("[data-acc]", el);
+    if (!nm) throw new Error("กรุณาใส่ชื่อของคุณ (เพื่อให้ร้านรู้ว่าของใคร)");
+    if (acc && !acc.checked) throw new Error("กรุณาติ๊กยอมรับเงื่อนไขค่าจัดส่ง");
+    lsSet("pubName", nm); lsSet("pubPhone", ph);
+    const items = cart.map(l => ({ menuId: l.menuId, type: l.type, qty: l.qty, addons: l.addons, note: l.note }));
+    if (go.dataset.step === "1") {
+      if (!shop.qrReady) throw new Error(PL("noQr"));
+      q = await api("POST", "/api/pub/g/" + code + "/quote", { items }, { noRedirect: true });
+      $("[data-pay]", el).innerHTML = pubPayHtml(q, shop) + `<div class="pub-slip"><label class="btn ${slip ? "" : "primary"}">${icon("upload")} <span data-slt>${PL("slip")}</span><input type="file" accept="image/*" data-slip hidden></label><div data-slv></div></div>`;
+      pubBindSave(el, q, shop, nm);
+      $("[data-slip]", el).onchange = async e => { const f = e.target.files[0]; if (!f) return; try { slip = await resizeToDataUrl(f, 1400, .8); $("[data-slv]", el).innerHTML = `<img src="${slip}" class="pay-slip">`; $("[data-slt]", el).textContent = PL("slipChange"); go.disabled = false; } catch (er) { toast(er.message, "bad"); } };
+      go.dataset.step = "2"; setTimeout(() => { go.innerHTML = PL("send"); go.dataset.t = go.innerHTML; $("[data-pay]", el).scrollIntoView({ behavior: "smooth" }); }, 0); return;
+    }
+    if (!slip) throw new Error("กรุณาแนบสลิปการโอนเงินก่อนส่งออเดอร์");
+    const r = await api("POST", "/api/pub/g/" + code + "/order", { name: nm, phone: ph, items, total: q.total, slip, acceptTerms: acc ? acc.checked : false }, { noRedirect: true });
+    const toks = lsGet("g:" + code, []); toks.push(r.token); lsSet("g:" + code, toks.slice(-20));
+    cart.length = 0; md.close(); done();
+    openModal({ title: "ส่งออเดอร์เรียบร้อย 🙏", body: `<div class="pub-done"><div class="pd-ic">✓</div><div>ร้านได้รับออเดอร์และสลิปของคุณแล้ว รอร้านตรวจสลิป</div>
+      ${g.fulfil === "delivery" ? `<div class="pub-recv" style="margin-top:12px">📦 <b>หมายเหตุ:</b> อาหารจะถูกจัดส่งไปยังผู้รับ คือ <b>${esc(g.hostName || "ผู้เปิดลิงก์")}</b>${g.hostPhoneMasked ? " (" + esc(g.hostPhoneMasked) + ")" : ""} ผู้เปิดลิงก์ ตามชื่อ เบอร์โทร และพิกัดที่ระบุไว้ — กรุณารับอาหารจากผู้รับคนนี้</div>` : `<div class="small muted" style="margin-top:10px">มารับที่ร้านตามวันเวลาที่กลุ่มนัดไว้</div>`}
+      <div class="small muted" style="margin-top:10px">ดูสถานะได้ที่ลิงก์นี้ตลอด</div></div>`, foot: `<button class="btn primary" data-close>ตกลง</button>` });
+  }).catch(() => {});
 }
 /* ===================== ธุรกิจ (v2.9) — แยกบัญชีธุรกิจอื่นที่ไม่เกี่ยวข้องกัน ===================== */
 const curBiz = () => (S.bizList || []).find(z => z.id === S.biz) || (S.bizList || [])[0] || null;
@@ -3238,6 +3696,9 @@ async function render() {
   try {
     window.onbeforeunload = null; posStopTimers();
     $("#modal-root").innerHTML = "";
+    const pp = location.pathname.match(/^\/(order|online|g)\/([A-Za-z0-9]+)/);
+    if (pp) { await renderPub(pp[1], pp[2]); return; }
+    if (S._pubWas) { S._pubWas = false; document.body.classList.remove("pub-body"); clearInterval(S.pubTimer); }
     const parts = (location.hash.slice(1) || "/").split("/").filter(Boolean);
     // ออกจากหน้าผู้ดูแลเมื่อไหร่ ต้องใส่ User/Password ใหม่ทุกครั้ง
     const inAdmin = parts[0] === "admin" || (parts[0] === "b" && S.adminToken && S.adminBranch === parts[1]);
