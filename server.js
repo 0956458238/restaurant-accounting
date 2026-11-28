@@ -13,7 +13,7 @@ const crypto = require("crypto");
 const { Pool } = require("pg");
 
 const PORT = Number(process.env.PORT) || 3000;
-const BUILD_ID = "3.1.0";
+const BUILD_ID = "3.2.0";
 const INIT_ADMIN_USER = String(process.env.ADMIN_USER || "admin").trim();
 const INIT_ADMIN_PASS = String(process.env.ADMIN_PASS || "admin1234");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -283,6 +283,20 @@ async function initDb() {
       created_by TEXT, created_at BIGINT, prepared_at BIGINT, prepared_by TEXT, cancelled_at BIGINT, cancelled_by TEXT, cancel_reason TEXT, refund_amount NUMERIC DEFAULT 0);
     CREATE INDEX IF NOT EXISTS idx_pos_orders_day ON pos_orders(branch_id, order_date);
     CREATE TABLE IF NOT EXISTS pos_counters (branch_id TEXT NOT NULL, day TEXT NOT NULL, n INT NOT NULL DEFAULT 0, PRIMARY KEY (branch_id, day));
+    ALTER TABLE pos_orders ADD COLUMN IF NOT EXISTS source TEXT;
+    ALTER TABLE pos_orders ADD COLUMN IF NOT EXISTS group_id TEXT;
+    ALTER TABLE pos_orders ADD COLUMN IF NOT EXISTS cust_name TEXT;
+    ALTER TABLE pos_orders ADD COLUMN IF NOT EXISTS cust_phone TEXT;
+    ALTER TABLE pos_orders ADD COLUMN IF NOT EXISTS token TEXT;
+    ALTER TABLE pos_orders ADD COLUMN IF NOT EXISTS verified_at BIGINT;
+    ALTER TABLE pos_orders ADD COLUMN IF NOT EXISTS verified_by TEXT;
+    CREATE INDEX IF NOT EXISTS idx_pos_orders_group ON pos_orders(group_id);
+    ALTER TABLE pos_config ADD COLUMN IF NOT EXISTS frame TEXT;
+    CREATE TABLE IF NOT EXISTS pos_groups (
+      id TEXT PRIMARY KEY, branch_id TEXT NOT NULL, code TEXT UNIQUE NOT NULL, kind TEXT NOT NULL DEFAULT 'customer', title TEXT, host_name TEXT, host_phone TEXT,
+      fulfil TEXT NOT NULL DEFAULT 'pickup', address TEXT, lat DOUBLE PRECISION, lng DOUBLE PRECISION, target_date TEXT, target_time TEXT, note TEXT,
+      status TEXT NOT NULL DEFAULT 'open', tracking_url TEXT, created_at BIGINT, created_by TEXT, accepted_at BIGINT, accepted_by TEXT, shipping_at BIGINT, done_at BIGINT, done_by TEXT, cancel_reason TEXT);
+    CREATE INDEX IF NOT EXISTS idx_pos_groups_branch ON pos_groups(branch_id, status);
   `);
   // v2.9: ธุรกิจ — ข้อมูลเดิมทั้งหมดย้ายเข้า "ธุรกิจหลัก" (ใช้ชื่อ/โลโก้บริษัทเดิม) ไม่มีข้อมูลหาย
   if (!Number((await pool.query("SELECT COUNT(*)::int AS c FROM businesses")).rows[0].c)) {
@@ -1950,13 +1964,15 @@ QRCode.createBytes = function(buffer, rsBlocks) {
 /* =====================================================================
    POS ขายหน้าร้าน (v3.0) — เปิด/ปิดแยกแต่ละสาขา · ยอดขายเข้ารายรับรายวันอัตโนมัติ
    ===================================================================== */
-const POS_DEFAULT = { qrMode: "none", promptpayId: "", merchantTemplate: "", incomeCategory: "", chQr: "", chCash: "", shopName: "", receiptFooter: "ขอบคุณที่ใช้บริการ", autoIncome: true, displayKey: "", menuCats: [] };
+const POS_TERMS = "ร้านจะเรียกแมสเซนเจอร์ไปส่งให้ — ค่าจัดส่งไม่รวมในยอดที่โอนให้ร้าน ผู้เปิดลิงก์/ผู้รับของ ชำระค่าส่งกับแมสเองเมื่อได้รับของ (เก็บเงินปลายทาง)";
+const POS_DEFAULT = { qrMode: "none", promptpayId: "", merchantTemplate: "", incomeCategory: "", chQr: "", chCash: "", shopName: "", receiptFooter: "ขอบคุณที่ใช้บริการ", autoIncome: true, displayKey: "", menuCats: [],
+  orderKey: "", selfOrder: false, onlineOrder: false, allowPickup: true, allowDelivery: true, deliveryTerms: POS_TERMS, onlineNote: "", maxDays: 30, frameV: 0, frameX: 50, frameY: 50, frameSize: 45 };
 const posDisplay = {}; // หน้าจอลูกค้า (เก็บในหน่วยความจำ) bid -> { mode, amount, svg, items, at }
 async function posConfig(bid) {
   const r = (await pool.query("SELECT data FROM pos_config WHERE branch_id=$1", [bid])).rows[0];
   let d = {}; try { d = JSON.parse(r ? r.data : "{}"); } catch (e) {}
   const c = { ...POS_DEFAULT, ...d };
-  if (!c.displayKey) { c.displayKey = crypto.randomBytes(12).toString("hex"); await posSaveConfig(bid, c); }
+  if (!c.displayKey || !c.orderKey) { if (!c.displayKey) c.displayKey = crypto.randomBytes(12).toString("hex"); if (!c.orderKey) c.orderKey = crypto.randomBytes(12).toString("hex"); await posSaveConfig(bid, c); }
   return c;
 }
 async function posSaveConfig(bid, c) {
@@ -2006,7 +2022,7 @@ function posMenuOut(r, soldMap) {
     imageV: r.has_image ? Number(r.updated_at) || 1 : 0, sort: Number(r.sort_order) || 0 };
 }
 async function posSoldToday(bid, day) {
-  const { rows } = await pool.query("SELECT items_json FROM pos_orders WHERE branch_id=$1 AND order_date=$2 AND status IN ('paid','prepared')", [bid, day]);
+  const { rows } = await pool.query("SELECT items_json FROM pos_orders WHERE branch_id=$1 AND order_date=$2 AND status IN ('paid','prepared','pending') AND COALESCE(source,'pos')<>'group'", [bid, day]);
   const m = {}; rows.forEach(r => posJson(r.items_json, []).forEach(i => { if (i.menuId) m[i.menuId] = (m[i.menuId] || 0) + (Number(i.qty) || 0); })); return m;
 }
 async function posMenuList(bid, all) {
@@ -2053,12 +2069,13 @@ function posOrderOut(r, full) {
   return { id: r.id, queueNo: r.queue_no, date: r.order_date, items: posJson(r.items_json, []), subtotal: Number(r.subtotal), discount: Number(r.discount) || 0, total: Number(r.total),
     status: r.status, payMethod: r.pay_method, payChannel: r.pay_channel || "", cashReceived: r.cash_received == null ? null : Number(r.cash_received), change: r.change_amount == null ? null : Number(r.change_amount),
     hasSlip: !!r.has_slip, note: r.note || "", createdBy: r.created_by || "", createdAt: Number(r.created_at), preparedAt: Number(r.prepared_at) || null, preparedBy: r.prepared_by || "",
-    cancelledAt: Number(r.cancelled_at) || null, cancelledBy: r.cancelled_by || "", cancelReason: r.cancel_reason || "", refund: Number(r.refund_amount) || 0 };
+    cancelledAt: Number(r.cancelled_at) || null, cancelledBy: r.cancelled_by || "", cancelReason: r.cancel_reason || "", refund: Number(r.refund_amount) || 0,
+    source: r.source || "pos", groupId: r.group_id || "", custName: r.cust_name || "", custPhone: full ? (r.cust_phone || "") : undefined, verifiedAt: Number(r.verified_at) || null, verifiedBy: r.verified_by || "" };
 }
-const POS_ORDER_COLS = "id, branch_id, queue_no, order_date, items_json, subtotal, discount, total, status, pay_method, pay_channel, cash_received, change_amount, (slip IS NOT NULL AND slip<>'') AS has_slip, note, created_by, created_at, prepared_at, prepared_by, cancelled_at, cancelled_by, cancel_reason, refund_amount";
+const POS_ORDER_COLS = "id, branch_id, queue_no, order_date, items_json, subtotal, discount, total, status, pay_method, pay_channel, cash_received, change_amount, (slip IS NOT NULL AND slip<>'') AS has_slip, note, created_by, created_at, prepared_at, prepared_by, cancelled_at, cancelled_by, cancel_reason, refund_amount, source, group_id, cust_name, cust_phone, verified_at, verified_by";
 async function posQueueLists(bid) {
   const day = todayBkk();
-  const { rows } = await pool.query("SELECT queue_no, status, prepared_at FROM pos_orders WHERE branch_id=$1 AND order_date=$2 AND status IN ('paid','prepared') ORDER BY created_at", [bid, day]);
+  const { rows } = await pool.query("SELECT queue_no, status, prepared_at FROM pos_orders WHERE branch_id=$1 AND order_date=$2 AND status IN ('paid','prepared') AND COALESCE(source,'pos')<>'group' ORDER BY created_at", [bid, day]);
   return { waiting: rows.filter(r => r.status === "paid").map(r => r.queue_no), ready: rows.filter(r => r.status === "prepared" && now() - Number(r.prepared_at) < 30 * 60000).map(r => r.queue_no).reverse().slice(0, 12) };
 }
 
@@ -2067,7 +2084,9 @@ route("GET", B + "/pos/boot", async ctx => {
   const c = await posConfig(ctx.branch.id);
   const ch = (await pool.query("SELECT name, is_credit FROM lists WHERE branch_id=$1 AND kind='payment_channel' ORDER BY sort_order", [ctx.branch.id])).rows;
   return { config: { qrMode: c.qrMode, qrReady: !!posQrPayload(c, 1), promptpayId: c.promptpayId, merchantCode: c.merchantTemplate ? (() => { try { return checkMerchantTemplate(c.merchantTemplate); } catch (e) { return ""; } })() : "",
-      incomeCategory: c.incomeCategory, chQr: c.chQr, chCash: c.chCash, shopName: c.shopName || ctx.branch.name, receiptFooter: c.receiptFooter, autoIncome: c.autoIncome !== false, displayKey: c.displayKey, menuCats: c.menuCats || [] },
+      incomeCategory: c.incomeCategory, chQr: c.chQr, chCash: c.chCash, shopName: c.shopName || ctx.branch.name, receiptFooter: c.receiptFooter, autoIncome: c.autoIncome !== false, displayKey: c.displayKey, menuCats: c.menuCats || [],
+      orderKey: c.orderKey, selfOrder: !!c.selfOrder, onlineOrder: !!c.onlineOrder, allowPickup: c.allowPickup !== false, allowDelivery: c.allowDelivery !== false, deliveryTerms: c.deliveryTerms || POS_TERMS, onlineNote: c.onlineNote || "", maxDays: c.maxDays,
+      frame: posFrameInfo(ctx.branch.id, c) },
     menu: await posMenuList(ctx.branch.id, can(ctx, "pos_admin", "view")), channels: ch.filter(x => !x.is_credit).map(x => x.name),
     canAdmin: can(ctx, "pos_admin", "edit"), canSell: can(ctx, "pos", "edit"), today: todayBkk() };
 });
@@ -2183,6 +2202,14 @@ route("PUT", B + "/pos/config", async ctx => {
   if (b.autoIncome !== undefined) c.autoIncome = !!b.autoIncome;
   if (Array.isArray(b.menuCats)) c.menuCats = b.menuCats.map(x => str(x, 80)).filter(Boolean).slice(0, 40);
   if (b.newDisplayKey) c.displayKey = crypto.randomBytes(12).toString("hex");
+  if (b.newOrderKey) c.orderKey = crypto.randomBytes(12).toString("hex");
+  for (const k of ["selfOrder", "onlineOrder", "allowPickup", "allowDelivery"]) if (b[k] !== undefined) c[k] = !!b[k];
+  if (b.deliveryTerms !== undefined) c.deliveryTerms = str(b.deliveryTerms, 1000) || POS_TERMS;
+  if (b.onlineNote !== undefined) c.onlineNote = str(b.onlineNote, 500);
+  if (b.maxDays !== undefined) c.maxDays = Math.max(0, Math.min(90, Math.floor(num(b.maxDays, 30))));
+  if (b.frameX !== undefined) c.frameX = Math.max(0, Math.min(100, num(b.frameX, 50)));
+  if (b.frameY !== undefined) c.frameY = Math.max(0, Math.min(100, num(b.frameY, 50)));
+  if (b.frameSize !== undefined) c.frameSize = Math.max(10, Math.min(100, num(b.frameSize, 45)));
   await posSaveConfig(ctx.branch.id, c);
   await logActivity(ctx, "pos_config", "ตั้งค่า POS" + (b.merchantTemplate !== undefined || b.promptpayId !== undefined || b.qrMode !== undefined ? " (บัญชีรับเงิน QR)" : ""), ctx.branch.id);
   if (b.autoIncome !== undefined) { const days = (await pool.query("SELECT DISTINCT order_date FROM pos_orders WHERE branch_id=$1 AND order_date>=$2", [ctx.branch.id, dayBefore(todayBkk()).slice(0, 8) + "01"])).rows; for (const d of days) await posSyncIncome(ctx, ctx.branch.id, d.order_date); }
@@ -2220,7 +2247,7 @@ route("POST", B + "/pos/qr", async ctx => {
   if (!(amount > 0)) throw bad("ยอดเงินไม่ถูกต้อง");
   const payload = posQrPayload(c, amount); if (!payload) throw bad("ยังไม่ได้ตั้งค่าบัญชีรับเงิน QR — ตั้งได้ที่ POS → ตั้งค่า");
   const svg = QRLib.svg(payload, { margin: 2 });
-  posDisplay[ctx.branch.id] = { mode: "pay", amount, svg, at: now() };
+  if (!ctx.body.preview) posDisplay[ctx.branch.id] = { mode: "pay", amount, svg, at: now() };
   return { svg, payload };
 });
 route("POST", B + "/pos/display", async ctx => {
@@ -2241,14 +2268,13 @@ route("GET", "/api/pos-display/:key", async ctx => {
   const c = await posConfig(b.id); let st = posDisplay[b.id] || { mode: "idle" };
   if (st.mode === "done" && now() - st.at > 20000) st = { mode: "idle" };
   if (st.mode === "pay" && now() - st.at > 10 * 60000) st = { mode: "idle" };
-  return { shop: c.shopName || b.name, logo: b.logo || "", color: b.color || "", state: st, queue: await posQueueLists(b.id), time: now() };
+  return { shop: c.shopName || b.name, logo: b.logo || "", color: b.color || "", state: st, queue: await posQueueLists(b.id), frame: posFrameInfo(b.id, c), time: now() };
 });
-// รับชำระ → สร้างออเดอร์ + เลขคิว
-route("POST", B + "/pos/orders", async ctx => {
-  await needPos(ctx, false, "edit");
-  const b = ctx.body || {}, c = await posConfig(ctx.branch.id), day = todayBkk();
+// คำนวณรายการจากเมนูจริงในระบบ (ไม่เชื่อราคาที่ส่งมา) — checkLimit=false สำหรับออเดอร์กลุ่มล่วงหน้า
+async function posBuildItems(bid, rawItems, day, checkLimit) {
+  const ctx = { branch: { id: bid } }, b = { items: rawItems };
   const menu = (await pool.query("SELECT * FROM pos_menu WHERE branch_id=$1", [ctx.branch.id])).rows;
-  const sold = await posSoldToday(ctx.branch.id, day), need = {};
+  const sold = checkLimit ? await posSoldToday(ctx.branch.id, day) : {}, need = {};
   const raw = (Array.isArray(b.items) ? b.items : []).slice(0, 100); if (!raw.length) throw bad("ยังไม่มีรายการในตะกร้า");
   const items = [];
   for (const l of raw) {
@@ -2261,9 +2287,22 @@ route("POST", B + "/pos/orders", async ctx => {
     const addons = (Array.isArray(l.addons) ? l.addons : []).map(a => { const d = addonsDef.find(x => x.name === (a && a.name)); const q = Math.floor(num(a && a.qty, 0)); return d && q > 0 ? { name: d.name, price: Number(d.price), qty: q } : null; }).filter(Boolean);
     const lineTotal = r2(unit * qty + addons.reduce((s, a) => s + a.price * a.qty, 0));
     need[m.id] = (need[m.id] || 0) + qty;
-    if (m.daily_limit != null && (sold[m.id] || 0) + need[m.id] > Number(m.daily_limit)) { const left = Math.max(0, Number(m.daily_limit) - (sold[m.id] || 0)); throw bad(m.name + (left ? " เหลือขายได้อีก " + left : " ขายครบจำนวนวันนี้แล้ว")); }
+    if (checkLimit && m.daily_limit != null && (sold[m.id] || 0) + need[m.id] > Number(m.daily_limit)) { const left = Math.max(0, Number(m.daily_limit) - (sold[m.id] || 0)); throw bad(m.name + (left ? " เหลือขายได้อีก " + left : " ขายครบจำนวนวันนี้แล้ว")); }
     items.push({ menuId: m.id, name: m.name, type: typeName, price: unit, qty, addons, note: str(l.note, 200), total: lineTotal });
   }
+  return items;
+}
+async function posQrChannel(bid, c) {
+  const ch = (await pool.query("SELECT name, is_credit FROM lists WHERE branch_id=$1 AND kind='payment_channel' ORDER BY sort_order", [bid])).rows.filter(x => !x.is_credit).map(x => x.name);
+  const name = c.chQr || ch.find(n => /โอน|พร้อมเพย์|QR|ธนาคาร/i.test(n)) || ch[0];
+  if (!name || !ch.includes(name)) throw bad("ร้านยังไม่ได้ตั้งช่องทางรับเงิน กรุณาติดต่อร้าน");
+  return name;
+}
+// รับชำระ → สร้างออเดอร์ + เลขคิว
+route("POST", B + "/pos/orders", async ctx => {
+  await needPos(ctx, false, "edit");
+  const b = ctx.body || {}, c = await posConfig(ctx.branch.id), day = todayBkk();
+  const items = await posBuildItems(ctx.branch.id, b.items, day, true);
   const subtotal = r2(items.reduce((s, i) => s + i.total, 0));
   const discount = r2(Math.min(subtotal, Math.max(0, num(b.discount, 0)))), total = r2(subtotal - discount);
   const method = ["qr", "cash", "other"].includes(b.payMethod) ? b.payMethod : "cash";
@@ -2290,7 +2329,7 @@ route("GET", B + "/pos/orders", async ctx => {
   const params = [ctx.branch.id, from, to]; let w = "branch_id=$1 AND order_date BETWEEN $2 AND $3";
   if (st) { params.push(st); w += " AND status=$" + params.length; }
   const { rows } = await pool.query("SELECT " + POS_ORDER_COLS + " FROM pos_orders WHERE " + w + " ORDER BY created_at DESC LIMIT 2000", params);
-  return { orders: rows.map(posOrderOut) };
+  return { orders: rows.map(r => posOrderOut(r, true)) };
 });
 route("GET", B + "/pos/orders/:id/slip", async (ctx, req, res) => {
   await needPos(ctx, false, "view");
@@ -2338,7 +2377,7 @@ route("GET", B + "/pos/report", async ctx => {
   await needPos(ctx, false, "view");
   const { from, to } = rangeOf(ctx.query);
   const { rows } = await pool.query("SELECT order_date, items_json, total, refund_amount, status, pay_channel, created_at FROM pos_orders WHERE branch_id=$1 AND order_date BETWEEN $2 AND $3", [ctx.branch.id, from, to]);
-  const ok = rows.filter(r => r.status !== "cancelled");
+  const ok = rows.filter(r => ["paid", "prepared", "refunded"].includes(r.status));
   const days = {}, menus = {}, chs = {}, hours = {};
   let gross = 0, refunds = 0, bills = 0;
   for (const r of ok) {
@@ -2354,6 +2393,260 @@ route("GET", B + "/pos/report", async ctx => {
     cancelled: { bills: cancelled.length, total: r2(cancelled.reduce((a, r) => a + Number(r.total), 0)) },
     days: R(days).sort((a, b) => a.date.localeCompare(b.date)), menus: R(menus).sort((a, b) => b.total - a.total), channels: R(chs).sort((a, b) => b.total - a.total),
     hours: Object.keys(hours).map(h => ({ hour: Number(h), total: r2(hours[h]) })).sort((a, b) => a.hour - b.hour) };
+});
+/* ================= v3.2: เทมเพลต QR / สั่งเองในร้าน / สั่งกลุ่ม-นอกร้าน ================= */
+function posFrameInfo(bid, c) { return c.frameV ? { url: "/api/pos-frame/" + bid + "?v=" + c.frameV, x: c.frameX, y: c.frameY, size: c.frameSize } : null; }
+route("GET", "/api/pos-frame/:bid", async (ctx, req, res) => {
+  const r = (await pool.query("SELECT frame FROM pos_config WHERE branch_id=$1", [str(ctx.params.bid, 100)])).rows[0];
+  if (!r || !r.frame) throw new HttpError(404, "ไม่มีเทมเพลต");
+  sendDataUrl(res, r.frame); return undefined;
+});
+route("POST", B + "/pos/qr-text", async ctx => { await needPos(ctx, false, "view"); const t = str((ctx.body || {}).text, 1000); if (!t) throw bad("ไม่มีข้อความ"); return { svg: QRLib.svg(t, { margin: 2 }) }; });
+route("PUT", B + "/pos/frame", async ctx => {
+  await needPos(ctx, true, "edit");
+  const b = ctx.body || {}, c = await posConfig(ctx.branch.id);
+  if (b.image !== undefined) {
+    const img = b.image ? checkImg(b.image, 2500000) : "";
+    await pool.query("UPDATE pos_config SET frame=$1 WHERE branch_id=$2", [img || null, ctx.branch.id]);
+    c.frameV = img ? now() : 0;
+  }
+  if (b.x !== undefined) c.frameX = Math.max(0, Math.min(100, num(b.x, 50)));
+  if (b.y !== undefined) c.frameY = Math.max(0, Math.min(100, num(b.y, 50)));
+  if (b.size !== undefined) c.frameSize = Math.max(10, Math.min(100, num(b.size, 45)));
+  await posSaveConfig(ctx.branch.id, c);
+  await logActivity(ctx, "pos_config", b.image !== undefined ? (b.image ? "อัปโหลดเทมเพลตชำระเงิน (กรอบ QR)" : "ลบเทมเพลตชำระเงิน") : "ปรับตำแหน่ง QR บนเทมเพลต", ctx.branch.id);
+  return { ok: true, frame: posFrameInfo(ctx.branch.id, c) };
+});
+
+// ---------- สาธารณะ (ลูกค้า) ----------
+const pubHits = new Map();
+function pubLimit(req, what, max) { // กันยิงสร้างออเดอร์ถี่เกิน (ต่อ IP ต่อ 10 นาที)
+  const k = clientIp(req) + "|" + what, t = now(), arr = (pubHits.get(k) || []).filter(x => t - x < 600000);
+  if (arr.length >= max) throw new HttpError(429, "ส่งคำสั่งถี่เกินไป กรุณารอสักครู่");
+  arr.push(t); pubHits.set(k, arr); if (pubHits.size > 5000) pubHits.clear();
+}
+const pubCtx = (req, who) => ({ session: { actor: who || "ลูกค้าออนไลน์", kind: "public" }, req });
+async function pubShopByKey(key) {
+  key = String(key || "").replace(/[^a-f0-9]/g, "").slice(0, 64); if (key.length < 16) throw new HttpError(404, "ลิงก์สั่งอาหารไม่ถูกต้อง");
+  const r = (await pool.query("SELECT branch_id FROM pos_config WHERE data LIKE $1", ["%\"orderKey\":\"" + key + "\"%"])).rows[0];
+  if (!r) throw new HttpError(404, "ลิงก์สั่งอาหารไม่ถูกต้อง หรือร้านเปลี่ยนลิงก์แล้ว");
+  return pubShopByBranch(r.branch_id);
+}
+async function pubShopByBranch(bid) {
+  const b = (await pool.query("SELECT id, name, logo, color, phone, address, pos_enabled, checkin_lat, checkin_lng FROM branches WHERE id=$1", [bid])).rows[0];
+  if (!b || !b.pos_enabled) throw new HttpError(404, "ร้านปิดระบบสั่งอาหารอยู่");
+  return { b, c: await posConfig(b.id) };
+}
+async function pubShopOut(b, c, withMenu) {
+  const out = { shop: c.shopName || b.name, branch: b.name, logo: b.logo || "", color: b.color || "", phone: b.phone || "", qrReady: !!posQrPayload(c, 1), frame: posFrameInfo(b.id, c),
+    selfOrder: !!c.selfOrder, onlineOrder: !!c.onlineOrder, allowPickup: c.allowPickup !== false, allowDelivery: c.allowDelivery !== false, terms: c.deliveryTerms || POS_TERMS, note: c.onlineNote || "",
+    maxDays: c.maxDays == null ? 30 : c.maxDays, today: todayBkk(), menuCats: c.menuCats || [], center: b.checkin_lat != null ? { lat: Number(b.checkin_lat), lng: Number(b.checkin_lng) } : null };
+  if (withMenu) out.menu = (await posMenuList(b.id, false)).map(m => ({ ...m, img: m.imageV ? "/api/pub/img/" + b.id + "/" + m.id + "?v=" + m.imageV : "" }));
+  return out;
+}
+route("GET", "/api/pub/img/:bid/:id", async (ctx, req, res) => {
+  const r = (await pool.query("SELECT image FROM pos_menu WHERE id=$1 AND branch_id=$2 AND active=TRUE", [str(ctx.params.id, 100), str(ctx.params.bid, 100)])).rows[0];
+  if (!r || !r.image) throw new HttpError(404, "ไม่มีรูป"); sendDataUrl(res, r.image); return undefined;
+});
+route("GET", "/api/pub/shop/:key", async ctx => { const { b, c } = await pubShopByKey(ctx.params.key); return pubShopOut(b, c, true); });
+function pubQr(c, total) { const p = posQrPayload(c, total); if (!p) throw bad("ร้านยังไม่ได้ตั้งค่า QR รับเงิน กรุณาติดต่อพนักงาน"); return QRLib.svg(p, { margin: 2 }); }
+// สั่งเองในร้าน: ดูยอด + QR
+route("POST", "/api/pub/shop/:key/quote", async ctx => {
+  const { b, c } = await pubShopByKey(ctx.params.key); if (!c.selfOrder) throw bad("ร้านปิดการสั่งเองอยู่");
+  const items = await posBuildItems(b.id, (ctx.body || {}).items, todayBkk(), true), total = r2(items.reduce((a, i) => a + i.total, 0));
+  return { items, total, svg: pubQr(c, total) };
+});
+// สั่งเองในร้าน: ลูกค้ากด "โอนแล้ว" → ได้เลขคิว รอพนักงานยืนยันรับเงิน (ไม่ต้องแนบสลิป)
+route("POST", "/api/pub/shop/:key/order", async (ctx, req) => {
+  const { b, c } = await pubShopByKey(ctx.params.key); if (!c.selfOrder) throw bad("ร้านปิดการสั่งเองอยู่");
+  pubLimit(req, "self", 20);
+  const body = ctx.body || {}, day = todayBkk();
+  const items = await posBuildItems(b.id, body.items, day, true), total = r2(items.reduce((a, i) => a + i.total, 0));
+  if (body.total != null && Math.abs(num(body.total) - total) > 0.005) throw bad("ราคาเมนูมีการเปลี่ยนแปลง ยอดใหม่คือ ฿" + total.toFixed(2) + " — กรุณาตรวจสอบแล้วสแกนจ่ายใหม่");
+  pubQr(c, total); const channel = await posQrChannel(b.id, c);
+  const slip = body.slip ? checkImg(body.slip, 1500000) : null;
+  const q = (await pool.query("INSERT INTO pos_counters (branch_id, day, n) VALUES ($1,$2,1) ON CONFLICT (branch_id, day) DO UPDATE SET n=pos_counters.n+1 RETURNING n", [b.id, day])).rows[0].n;
+  const queueNo = String(q).padStart(3, "0"), id = uid(), token = crypto.randomBytes(16).toString("hex"), name = str(body.name, 80);
+  await pool.query(`INSERT INTO pos_orders (id,branch_id,queue_no,order_date,items_json,subtotal,discount,total,status,pay_method,pay_channel,slip,note,created_by,created_at,refund_amount,source,cust_name,token)
+    VALUES ($1,$2,$3,$4,$5,$6,0,$6,'pending','qr',$7,$8,$9,$10,$11,0,'self',$12,$13)`, [id, b.id, queueNo, day, JSON.stringify(items), total, channel, slip, str(body.note, 300), "สั่งเอง" + (name ? " · " + name : ""), now(), name, token]);
+  await logActivity(pubCtx(req, "ลูกค้าสั่งเอง"), "pos_self_order", "ลูกค้าสั่งเอง คิว " + queueNo + " ฿" + total.toFixed(2) + " (รอยืนยันรับเงิน)", b.id);
+  return { ok: true, token, queueNo, total };
+});
+route("GET", "/api/pub/shop/:key/my", async ctx => {
+  const { b } = await pubShopByKey(ctx.params.key);
+  const toks = String(ctx.query.t || "").split(",").map(x => x.replace(/[^a-f0-9]/g, "")).filter(x => x.length === 32).slice(0, 20); if (!toks.length) return { orders: [] };
+  const { rows } = await pool.query("SELECT queue_no, order_date, items_json, total, status, created_at, cancel_reason, token FROM pos_orders WHERE branch_id=$1 AND token IN (" + toks.map((t, i) => "$" + (i + 2)).join(",") + ") ORDER BY created_at DESC", [b.id, ...toks]);
+  return { orders: rows.map(r => ({ token: r.token, queueNo: r.queue_no, date: r.order_date, items: posJson(r.items_json, []), total: Number(r.total), status: r.status, createdAt: Number(r.created_at), reason: r.cancel_reason || "" })), queue: await posQueueLists(b.id) };
+});
+// ---------- สั่งกลุ่ม / นอกร้าน ----------
+function groupFields(b, c, forShop) {
+  const fulfil = b.fulfil === "delivery" ? "delivery" : "pickup";
+  if (fulfil === "delivery" && c.allowDelivery === false) throw bad("ร้านไม่เปิดให้จัดส่ง");
+  if (fulfil === "pickup" && c.allowPickup === false) throw bad("ร้านไม่เปิดให้มารับเอง");
+  const date = str(b.date, 10); if (!isDate(date)) throw bad("กรุณาเลือกวันที่ต้องการรับของ");
+  const t = todayBkk(); if (date < t) throw bad("วันที่ต้องไม่ย้อนหลัง");
+  const max = c.maxDays == null ? 30 : Number(c.maxDays); const lim = new Date(Date.parse(t + "T00:00:00Z") + max * 86400000).toISOString().slice(0, 10);
+  if (!forShop && date > lim) throw bad("สั่งล่วงหน้าได้ไม่เกิน " + max + " วัน");
+  const time = /^\d{2}:\d{2}$/.test(String(b.time || "")) ? b.time : "";
+  const hostName = str(b.hostName, 80), hostPhone = str(b.hostPhone, 30).replace(/[^0-9+\- ]/g, "");
+  if (!forShop && !hostName) throw bad("กรุณาใส่ชื่อผู้สั่ง");
+  if (!forShop && hostPhone.replace(/\D/g, "").length < 9) throw bad("กรุณาใส่เบอร์โทรติดต่อให้ถูกต้อง");
+  let lat = b.lat == null || b.lat === "" ? null : num(b.lat, NaN), lng = b.lng == null || b.lng === "" ? null : num(b.lng, NaN);
+  if (lat != null && !(Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) throw bad("พิกัดไม่ถูกต้อง");
+  if (lat == null || lng == null) { lat = null; lng = null; }
+  const address = str(b.address, 500);
+  if (fulfil === "delivery" && !forShop && lat == null) throw bad("กรุณาปักหมุดตำแหน่งจัดส่งบนแผนที่");
+  if (fulfil === "delivery" && !forShop && !b.acceptTerms) throw bad("กรุณากดยอมรับเงื่อนไขค่าจัดส่ง");
+  return { fulfil, date, time, hostName, hostPhone, lat, lng, address, note: str(b.note, 500), title: str(b.title, 120) };
+}
+async function groupCreate(bid, f, kind, by) {
+  const id = uid(); let code;
+  for (let i = 0; i < 5; i++) { code = crypto.randomBytes(8).toString("base64").replace(/[^A-Za-z0-9]/g, "").slice(0, 10); if (code.length === 10 && !(await pool.query("SELECT 1 FROM pos_groups WHERE code=$1", [code])).rows.length) break; }
+  await pool.query(`INSERT INTO pos_groups (id,branch_id,code,kind,title,host_name,host_phone,fulfil,address,lat,lng,target_date,target_time,note,status,created_at,created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'open',$15,$16)`,
+    [id, bid, code, kind, f.title, f.hostName, f.hostPhone, f.fulfil, f.address, f.lat, f.lng, f.date, f.time, f.note, now(), by]);
+  return { id, code };
+}
+route("POST", "/api/pub/shop/:key/group", async (ctx, req) => {
+  const { b, c } = await pubShopByKey(ctx.params.key); if (!c.onlineOrder) throw bad("ร้านปิดรับออเดอร์ออนไลน์อยู่");
+  pubLimit(req, "group", 10);
+  const f = groupFields(ctx.body || {}, c, false); f.title = "";
+  const g = await groupCreate(b.id, f, "customer", f.hostName);
+  await logActivity(pubCtx(req, f.hostName), "pos_group_new", "ลูกค้าเปิดลิงก์สั่งกลุ่ม " + g.code + " · " + f.hostName + " · " + (f.fulfil === "delivery" ? "จัดส่ง" : "มารับเอง") + " " + f.date, b.id);
+  return { ok: true, code: g.code };
+});
+const GROUP_COLS = "id, branch_id, code, kind, title, host_name, host_phone, fulfil, address, lat, lng, target_date, target_time, note, status, tracking_url, created_at, created_by, accepted_at, accepted_by, shipping_at, done_at, done_by, cancel_reason";
+function groupOut(g, full) {
+  const ph = String(g.host_phone || "").replace(/\D/g, ""), masked = ph.length >= 7 ? ph.slice(0, 3) + "-xxx-" + ph.slice(-4) : "";
+  return { id: full ? g.id : undefined, code: g.code, kind: g.kind, title: g.title || "", hostName: g.host_name || "", hostPhone: full ? (g.host_phone || "") : undefined, hostPhoneMasked: masked, fulfil: g.fulfil, address: g.address || "",
+    lat: g.lat == null ? null : Number(g.lat), lng: g.lng == null ? null : Number(g.lng), date: g.target_date, time: g.target_time || "", note: g.note || "", status: g.status, trackingUrl: g.tracking_url || "",
+    createdAt: Number(g.created_at), createdBy: full ? (g.created_by || "") : undefined, acceptedAt: Number(g.accepted_at) || null, shippingAt: Number(g.shipping_at) || null, doneAt: Number(g.done_at) || null, doneBy: g.done_by || "", cancelReason: g.cancel_reason || "" };
+}
+async function groupByCode(code) {
+  code = String(code || "").replace(/[^A-Za-z0-9]/g, "").slice(0, 20);
+  const g = (await pool.query("SELECT " + GROUP_COLS + " FROM pos_groups WHERE code=$1", [code])).rows[0]; if (!g) throw new HttpError(404, "ไม่พบลิงก์สั่งนี้");
+  return g;
+}
+async function groupOrders(gid) { return (await pool.query("SELECT " + POS_ORDER_COLS + ", token FROM pos_orders WHERE group_id=$1 ORDER BY created_at", [gid])).rows; }
+function groupSum(rows) { const ok = rows.filter(r => r.status !== "rejected" && r.status !== "cancelled"); return { count: ok.length, total: r2(ok.reduce((a, r) => a + Number(r.total) - (Number(r.refund_amount) || 0), 0)) }; }
+route("GET", "/api/pub/g/:code", async ctx => {
+  const g = await groupByCode(ctx.params.code), { b, c } = await pubShopByBranch(g.branch_id);
+  const mine = new Set(String(ctx.query.t || "").split(",").map(x => x.replace(/[^a-f0-9]/g, "")).filter(Boolean));
+  const rows = await groupOrders(g.id);
+  return { group: groupOut(g), shop: await pubShopOut(b, c, g.status === "open"), sum: groupSum(rows),
+    orders: rows.map(r => ({ ref: r.id.slice(0, 8), name: r.cust_name || "", items: posJson(r.items_json, []), total: Number(r.total), status: r.status, reason: r.status === "rejected" ? (r.cancel_reason || "") : "", mine: mine.has(r.token), createdAt: Number(r.created_at), note: r.note || "" })) };
+});
+route("POST", "/api/pub/g/:code/quote", async ctx => {
+  const g = await groupByCode(ctx.params.code); if (g.status !== "open") throw bad("ลิงก์นี้ปิดรับออเดอร์แล้ว");
+  const { b, c } = await pubShopByBranch(g.branch_id);
+  const items = await posBuildItems(b.id, (ctx.body || {}).items, todayBkk(), false), total = r2(items.reduce((a, i) => a + i.total, 0));
+  return { items, total, svg: pubQr(c, total) };
+});
+route("POST", "/api/pub/g/:code/order", async (ctx, req) => {
+  const g = await groupByCode(ctx.params.code); if (g.status !== "open") throw bad("ลิงก์นี้ปิดรับออเดอร์แล้ว");
+  const { b, c } = await pubShopByBranch(g.branch_id); pubLimit(req, "gorder", 20);
+  const body = ctx.body || {}, name = str(body.name, 80), phone = str(body.phone, 30).replace(/[^0-9+\- ]/g, "");
+  if (!name) throw bad("กรุณาใส่ชื่อของคุณ");
+  if (g.fulfil === "delivery" && !body.acceptTerms) throw bad("กรุณากดยอมรับเงื่อนไขค่าจัดส่ง");
+  const items = await posBuildItems(b.id, body.items, todayBkk(), false), total = r2(items.reduce((a, i) => a + i.total, 0));
+  if (body.total != null && Math.abs(num(body.total) - total) > 0.005) throw bad("ราคาเมนูมีการเปลี่ยนแปลง ยอดใหม่คือ ฿" + total.toFixed(2) + " — กรุณาตรวจสอบแล้วสแกนจ่ายใหม่");
+  if (!body.slip) throw bad("กรุณาแนบสลิปการโอนเงิน");
+  const slip = checkImg(body.slip, 1500000); pubQr(c, total);
+  const channel = await posQrChannel(b.id, c), id = uid(), token = crypto.randomBytes(16).toString("hex"), day = todayBkk();
+  await pool.query(`INSERT INTO pos_orders (id,branch_id,queue_no,order_date,items_json,subtotal,discount,total,status,pay_method,pay_channel,slip,note,created_by,created_at,refund_amount,source,group_id,cust_name,cust_phone,token)
+    VALUES ($1,$2,$3,$4,$5,$6,0,$6,'pending','qr',$7,$8,$9,$10,$11,0,'group',$12,$13,$14,$15)`, [id, b.id, "G-" + g.code.slice(0, 4).toUpperCase(), day, JSON.stringify(items), total, channel, slip, str(body.note, 300), "สั่งกลุ่ม · " + name, now(), g.id, name, phone, token]);
+  await logActivity(pubCtx(req, name), "pos_group_order", "สั่งในลิงก์กลุ่ม " + g.code + " · " + name + " ฿" + total.toFixed(2) + " (แนบสลิปแล้ว)", b.id);
+  return { ok: true, token, total };
+});
+route("POST", "/api/pub/g/:code/received", async (ctx, req) => {
+  const g = await groupByCode(ctx.params.code);
+  if (g.status === "done") return { ok: true };
+  if (g.status !== "shipping") throw bad(g.status === "open" ? "ร้านยังไม่ได้รับออเดอร์" : g.status === "cancelled" ? "ลิงก์นี้ถูกยกเลิกแล้ว" : "ร้านยังไม่ได้ส่งของ");
+  const name = str((ctx.body || {}).name, 80) || "ลูกค้า";
+  await pool.query("UPDATE pos_groups SET status='done', done_at=$1, done_by=$2 WHERE id=$3 AND status='shipping'", [now(), "ลูกค้า: " + name, g.id]);
+  await logActivity(pubCtx(req, name), "pos_group_done", "ลูกค้ากดได้รับสินค้าแล้ว ลิงก์ " + g.code, g.branch_id);
+  return { ok: true };
+});
+// ---------- ร้าน: จัดการลิงก์กลุ่ม ----------
+route("GET", B + "/pos/groups", async ctx => {
+  await needPos(ctx, false, "view");
+  const st = str(ctx.query.status, 20), params = [ctx.branch.id]; let w = "branch_id=$1";
+  if (st === "active") w += " AND status IN ('open','accepted','shipping')"; else if (st) { params.push(st); w += " AND status=$2"; }
+  const gs = (await pool.query("SELECT " + GROUP_COLS + " FROM pos_groups WHERE " + w + " ORDER BY (status='done' OR status='cancelled'), target_date, created_at DESC LIMIT 300", params)).rows;
+  const agg = {}; if (gs.length) (await pool.query("SELECT group_id, status, COUNT(*)::int AS n, SUM(total)::float AS t FROM pos_orders WHERE group_id IN (" + gs.map((g, i) => "$" + (i + 1)).join(",") + ") GROUP BY group_id, status", gs.map(g => g.id))).rows.forEach(r => { const a = agg[r.group_id] = agg[r.group_id] || { count: 0, total: 0, pending: 0 }; if (r.status !== "rejected" && r.status !== "cancelled") { a.count += r.n; a.total = r2(a.total + r.t); } if (r.status === "pending") a.pending += r.n; });
+  return { groups: gs.map(g => ({ ...groupOut(g, true), ...(agg[g.id] || { count: 0, total: 0, pending: 0 }) })) };
+});
+route("POST", B + "/pos/groups", async ctx => {
+  await needPos(ctx, false, "edit");
+  const c = await posConfig(ctx.branch.id), f = groupFields(ctx.body || {}, c, true);
+  if (!f.title) throw bad("กรุณาตั้งชื่อรอบสั่ง เช่น รอบส่งวันเสาร์");
+  const g = await groupCreate(ctx.branch.id, f, "shop", ctx.session.actor);
+  await logActivity(ctx, "pos_group_new", "สร้างรอบสั่ง " + f.title + " (" + g.code + ") " + f.date, ctx.branch.id);
+  return { ok: true, code: g.code, id: g.id };
+});
+async function groupFor(ctx) { const g = (await pool.query("SELECT " + GROUP_COLS + " FROM pos_groups WHERE id=$1 AND branch_id=$2", [ctx.params.id, ctx.branch.id])).rows[0]; if (!g) throw new HttpError(404, "ไม่พบลิงก์สั่ง"); return g; }
+route("GET", B + "/pos/groups/:id", async ctx => {
+  await needPos(ctx, false, "view"); const g = await groupFor(ctx), rows = await groupOrders(g.id);
+  return { group: groupOut(g, true), sum: groupSum(rows), orders: rows.map(r => posOrderOut(r, true)) };
+});
+async function groupSyncDays(ctx, rows) { for (const d of [...new Set(rows.map(r => r.order_date))]) await posSyncIncome(ctx, ctx.branch.id, d); }
+route("PUT", B + "/pos/groups/:id", async ctx => {
+  await needPos(ctx, false, "edit"); const g = await groupFor(ctx), b = ctx.body || {};
+  if (b.trackingUrl !== undefined) { const u = str(b.trackingUrl, 500); if (u && !/^https?:\/\//i.test(u)) throw bad("ลิงก์ติดตามต้องขึ้นต้นด้วย http:// หรือ https://"); await pool.query("UPDATE pos_groups SET tracking_url=$1 WHERE id=$2", [u, g.id]); }
+  if (b.note !== undefined) await pool.query("UPDATE pos_groups SET note=$1 WHERE id=$2", [str(b.note, 500), g.id]);
+  return { ok: true };
+});
+// รับออเดอร์ทั้งหมด → ปิดรับสั่ง, ยืนยันสลิปทุกรายการที่ยังไม่ถูกปฏิเสธ, ลงรายรับ
+route("POST", B + "/pos/groups/:id/accept", async ctx => {
+  await needPos(ctx, false, "edit"); const g = await groupFor(ctx);
+  if (g.status !== "open") throw bad("ลิงก์นี้ไม่ได้อยู่ในสถานะรอรับออเดอร์");
+  const rows = await groupOrders(g.id), pend = rows.filter(r => r.status === "pending");
+  if (!pend.length && !rows.some(r => r.status === "paid")) throw bad("ยังไม่มีออเดอร์ให้รับ");
+  await pool.query("UPDATE pos_orders SET status='paid', verified_at=$1, verified_by=$2 WHERE group_id=$3 AND status='pending'", [now(), ctx.session.actor, g.id]);
+  await pool.query("UPDATE pos_groups SET status='accepted', accepted_at=$1, accepted_by=$2 WHERE id=$3", [now(), ctx.session.actor, g.id]);
+  await groupSyncDays(ctx, rows);
+  const s = groupSum(await groupOrders(g.id));
+  await logActivity(ctx, "pos_group_accept", "รับออเดอร์ลิงก์กลุ่ม " + g.code + " · " + s.count + " รายการ ฿" + s.total.toFixed(2), ctx.branch.id);
+  return { ok: true, sum: s };
+});
+route("POST", B + "/pos/groups/:id/ship", async ctx => {
+  await needPos(ctx, false, "edit"); const g = await groupFor(ctx), b = ctx.body || {};
+  if (g.status !== "accepted") throw bad("ต้องกดรับออเดอร์ก่อน");
+  const u = str(b.trackingUrl, 500); if (u && !/^https?:\/\//i.test(u)) throw bad("ลิงก์ติดตามต้องขึ้นต้นด้วย http:// หรือ https://");
+  await pool.query("UPDATE pos_groups SET status='shipping', shipping_at=$1, tracking_url=COALESCE(NULLIF($2,''), tracking_url) WHERE id=$3", [now(), u, g.id]);
+  await logActivity(ctx, "pos_group_ship", (g.fulfil === "delivery" ? "ส่งของแล้ว" : "พร้อมให้มารับ") + " ลิงก์ " + g.code, ctx.branch.id);
+  return { ok: true };
+});
+route("POST", B + "/pos/groups/:id/done", async ctx => {
+  await needPos(ctx, false, "edit"); const g = await groupFor(ctx);
+  if (!["accepted", "shipping"].includes(g.status)) throw bad("ปิดงานได้หลังรับออเดอร์แล้วเท่านั้น");
+  await pool.query("UPDATE pos_groups SET status='done', done_at=$1, done_by=$2 WHERE id=$3", [now(), "ร้าน: " + ctx.session.actor, g.id]);
+  await logActivity(ctx, "pos_group_done", "ปิดงานลิงก์กลุ่ม " + g.code, ctx.branch.id);
+  return { ok: true };
+});
+route("POST", B + "/pos/groups/:id/cancel", async ctx => {
+  await needPos(ctx, false, "edit"); const g = await groupFor(ctx), reason = str((ctx.body || {}).reason, 300);
+  if (!reason) throw bad("กรุณาใส่เหตุผล"); if (g.status !== "open") throw bad("ยกเลิกได้เฉพาะลิงก์ที่ยังไม่รับออเดอร์ (ถ้ารับแล้วให้ยกเลิก/คืนเงินรายบิล)");
+  await pool.query("UPDATE pos_orders SET status='rejected', cancel_reason=$1, cancelled_at=$2, cancelled_by=$3 WHERE group_id=$4 AND status='pending'", [reason, now(), ctx.session.actor, g.id]);
+  await pool.query("UPDATE pos_groups SET status='cancelled', cancel_reason=$1, done_at=$2, done_by=$3 WHERE id=$4", [reason, now(), "ร้าน: " + ctx.session.actor, g.id]);
+  await logActivity(ctx, "pos_group_cancel", "ยกเลิกลิงก์กลุ่ม " + g.code + " (" + reason + ")", ctx.branch.id);
+  return { ok: true };
+});
+// ยืนยันรับเงิน / ไม่ผ่าน (ออเดอร์ที่ลูกค้าสั่งเอง)
+route("POST", B + "/pos/orders/:id/verify", async ctx => {
+  await needPos(ctx, false, "edit"); const o = await posOrderFor(ctx);
+  if (o.status !== "pending") throw bad("ออเดอร์นี้ยืนยันไปแล้ว");
+  await pool.query("UPDATE pos_orders SET status='paid', verified_at=$1, verified_by=$2 WHERE id=$3", [now(), ctx.session.actor, o.id]);
+  await posSyncIncome(ctx, ctx.branch.id, o.order_date);
+  await logActivity(ctx, "pos_verify", "ยืนยันรับเงิน คิว " + o.queue_no + " ฿" + Number(o.total).toFixed(2) + (o.cust_name ? " · " + o.cust_name : ""), ctx.branch.id);
+  return { ok: true };
+});
+route("POST", B + "/pos/orders/:id/reject", async ctx => {
+  await needPos(ctx, false, "edit"); const o = await posOrderFor(ctx), reason = str((ctx.body || {}).reason, 300);
+  if (o.status !== "pending") throw bad("ปฏิเสธได้เฉพาะออเดอร์ที่รอตรวจ"); if (!reason) throw bad("กรุณาใส่เหตุผล");
+  if (o.group_id) { const g = (await pool.query("SELECT status FROM pos_groups WHERE id=$1", [o.group_id])).rows[0]; if (g && g.status !== "open") throw bad("ลิงก์กลุ่มนี้รับออเดอร์ไปแล้ว"); }
+  await pool.query("UPDATE pos_orders SET status='rejected', cancel_reason=$1, cancelled_at=$2, cancelled_by=$3 WHERE id=$4", [reason, now(), ctx.session.actor, o.id]);
+  await logActivity(ctx, "pos_reject", "ไม่รับออเดอร์ " + (o.cust_name || o.queue_no) + " ฿" + Number(o.total).toFixed(2) + " (" + reason + ")", ctx.branch.id);
+  return { ok: true };
 });
 // นำเข้าเมนู + บัญชี QR จาก POS เดิม (ลิงก์ของระบบ POS-Restaurant)
 route("POST", B + "/pos/import", async ctx => {
@@ -5002,11 +5295,27 @@ function serveStatic(req, res, pathname) {
   });
 }
 
+// หน้าสั่งอาหารสำหรับลูกค้า — ใส่ชื่อร้านในหัวเว็บ (เวลาแชร์ลิงก์ใน LINE จะขึ้นชื่อร้าน)
+async function servePublicPage(req, res, kind, code) {
+  let title = "สั่งอาหารออนไลน์", desc = "กดสั่งอาหาร แล้วสแกนจ่ายผ่าน QR ได้เลย";
+  try {
+    if (kind === "g") { const g = await groupByCode(code), { b, c } = await pubShopByBranch(g.branch_id); title = (c.shopName || b.name) + " · " + (g.title || ("สั่งกลุ่มกับ " + (g.host_name || ""))); desc = "กดลิงก์เพื่อสั่งอาหารของคุณ แต่ละคนจ่ายเฉพาะของตัวเอง"; }
+    else { const { b, c } = await pubShopByKey(code); title = (c.shopName || b.name) + " · " + (kind === "online" ? "สั่งออนไลน์ / สั่งกลุ่ม" : "สั่งอาหาร"); }
+  } catch (e) {}
+  fs.readFile(path.join(PUBLIC_DIR, "index.html"), "utf8", (err, html) => {
+    if (err) return sendBody(req, res, 404, "not found", "text/plain");
+    const e = x => String(x).replace(/[&<>"]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+    html = html.replace(/<title>[^<]*<\/title>/, `<title>${e(title)}</title><meta property="og:title" content="${e(title)}"><meta property="og:description" content="${e(desc)}"><meta name="description" content="${e(desc)}">`);
+    sendBody(req, res, 200, html, MIME[".html"], { "Cache-Control": "no-cache" });
+  });
+}
 const server = http.createServer(async (req, res) => {
   const urlObj = new URL(req.url, "http://x");
   const pathname = urlObj.pathname;
   if (!pathname.startsWith("/api/")) {
     if (req.method !== "GET" && req.method !== "HEAD") return sendBody(req, res, 405, "method not allowed", "text/plain");
+    const pm = pathname.match(/^\/(g|order|online)\/([A-Za-z0-9]{6,64})\/?$/);
+    if (pm) return servePublicPage(req, res, pm[1], pm[2]);
     return serveStatic(req, res, pathname);
   }
   let match = null, ctxRef = null;
