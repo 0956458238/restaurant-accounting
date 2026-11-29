@@ -13,7 +13,7 @@ const crypto = require("crypto");
 const { Pool } = require("pg");
 
 const PORT = Number(process.env.PORT) || 3000;
-const BUILD_ID = "3.4.0";
+const BUILD_ID = "3.5.0";
 const INIT_ADMIN_USER = String(process.env.ADMIN_USER || "admin").trim();
 const INIT_ADMIN_PASS = String(process.env.ADMIN_PASS || "admin1234");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -260,6 +260,11 @@ async function initDb() {
       created_by TEXT, created_at BIGINT, bought_by TEXT, bought_at BIGINT);
     CREATE INDEX IF NOT EXISTS idx_shop_branch ON shop_items(branch_id, status);
     ALTER TABLE shop_items ADD COLUMN IF NOT EXISTS po_id TEXT;
+    ALTER TABLE shop_items ADD COLUMN IF NOT EXISTS reject_reason TEXT;
+    ALTER TABLE shop_items ADD COLUMN IF NOT EXISTS record_id TEXT, ADD COLUMN IF NOT EXISTS need_rec BOOLEAN NOT NULL DEFAULT FALSE;
+    CREATE TABLE IF NOT EXISTS shop_files (id TEXT PRIMARY KEY, branch_id TEXT NOT NULL, po_id TEXT, shop_ids TEXT, kind TEXT, filename TEXT, mime TEXT, size INT, data TEXT, created_by TEXT, created_at BIGINT);
+    CREATE INDEX IF NOT EXISTS idx_shop_files_po ON shop_files(po_id);
+    ALTER TABLE files ADD COLUMN IF NOT EXISTS src_id TEXT;
     CREATE TABLE IF NOT EXISTS purchase_orders (
       id TEXT PRIMARY KEY, branch_id TEXT NOT NULL, po_no TEXT, po_date TEXT, status TEXT NOT NULL DEFAULT 'pending', note TEXT, lines_json TEXT,
       created_by TEXT, created_at BIGINT, approved_by TEXT, approved_at BIGINT, reason TEXT);
@@ -2481,7 +2486,7 @@ route("POST", "/api/pub/shop/:key/quote", async ctx => {
   const items = await posBuildItems(b.id, (ctx.body || {}).items, todayBkk(), true), total = r2(items.reduce((a, i) => a + i.total, 0));
   return { items, total, svg: pubQr(c, total) };
 });
-// สั่งเองในร้าน: ลูกค้ากด "โอนแล้ว" → ได้เลขคิว รอพนักงานยืนยันรับเงิน (ไม่ต้องแนบสลิป)
+// สั่งเองในร้าน: ลูกค้าโอน + แนบสลิป (บังคับ v3.5) → ได้เลขคิว รอพนักงานยืนยันรับเงิน
 route("POST", "/api/pub/shop/:key/order", async (ctx, req) => {
   const { b, c } = await pubShopByKey(ctx.params.key); if (!c.selfOrder) throw bad("ร้านปิดการสั่งเองอยู่");
   pubLimit(req, "self", 20);
@@ -2489,7 +2494,8 @@ route("POST", "/api/pub/shop/:key/order", async (ctx, req) => {
   const items = await posBuildItems(b.id, body.items, day, true), total = r2(items.reduce((a, i) => a + i.total, 0));
   if (body.total != null && Math.abs(num(body.total) - total) > 0.005) throw bad("ราคาเมนูมีการเปลี่ยนแปลง ยอดใหม่คือ ฿" + total.toFixed(2) + " — กรุณาตรวจสอบแล้วสแกนจ่ายใหม่");
   pubQr(c, total); const channel = await posQrChannel(b.id, c);
-  const slip = body.slip ? checkImg(body.slip, 1500000) : null;
+  if (!body.slip) throw bad("กรุณาแนบสลิปการโอนเงินก่อนส่งออเดอร์");
+  const slip = checkImg(body.slip, 1500000);
   const q = (await pool.query("INSERT INTO pos_counters (branch_id, day, n) VALUES ($1,$2,1) ON CONFLICT (branch_id, day) DO UPDATE SET n=pos_counters.n+1 RETURNING n", [b.id, day])).rows[0].n;
   const queueNo = String(q).padStart(3, "0"), id = uid(), token = crypto.randomBytes(16).toString("hex"), name = str(body.name, 80);
   await pool.query(`INSERT INTO pos_orders (id,branch_id,queue_no,order_date,items_json,subtotal,discount,total,status,pay_method,pay_channel,slip,note,created_by,created_at,refund_amount,source,cust_name,token)
@@ -2916,7 +2922,8 @@ async function pendingCounts(bid, ap) {
   if (ap.leave) out.leave = await q("SELECT COUNT(*)::int AS c FROM leaves WHERE branch_id=$1 AND status='pending'");
   if (ap.leave) out.ot = await q("SELECT COUNT(*)::int AS c FROM ot_requests WHERE branch_id=$1 AND status='pending'");
   if (ap.advance) out.advance = await q("SELECT COUNT(*)::int AS c FROM advances WHERE branch_id=$1 AND status='pending'");
-  out.total = out.stock + out.leave + out.advance + (out.ot || 0);
+  if (ap.stock) out.po = await q("SELECT COUNT(*)::int AS c FROM purchase_orders WHERE branch_id=$1 AND status='pending'");
+  out.total = out.stock + out.leave + out.advance + (out.ot || 0) + (out.po || 0);
   return out;
 }
 route("GET", B + "/approvals/count", async ctx => { await needBranch(ctx); const out = await pendingCounts(ctx.branch.id, ctx.perms.approve);
@@ -3262,6 +3269,54 @@ route("GET", "/api/admin/overview", async ctx => {
   const tot = k => r2(out.reduce((a, x) => a + x[k], 0));
   return { from, to, branches: out, months, totals: { income: tot("income"), expense: tot("expense"), invest: tot("invest"), net: tot("net"), cashNet: tot("cashNet"), stockAdj: tot("stockAdj"), stockValue: tot("stockValue"), employees: out.reduce((a, x) => a + x.employees, 0) } };
 });
+/* ===== v3.5 ภาพรวมทุกสาขา: แจ้งเตือน / รออนุมัติ / รายการสั่งซื้อรวม ===== */
+route("GET", "/api/admin/attention", async ctx => {
+  needAdmin(ctx);
+  const biz = str(ctx.query.biz, 100);
+  const br = (await pool.query("SELECT id, code, name, color, logo FROM branches WHERE active=TRUE" + (biz ? " AND business_id=$1" : "") + " ORDER BY sort_order, created_at", biz ? [biz] : [])).rows;
+  const all = { stock: true, leave: true, advance: true };
+  const branches = [];
+  for (const b of br) {
+    const pc = await pendingCounts(b.id, all);
+    const one = async sql => Number((await pool.query(sql, [b.id])).rows[0].c) || 0;
+    const low = await one("SELECT COUNT(*)::int AS c FROM stock_items WHERE branch_id=$1 AND active=TRUE AND min_qty>0 AND qty<=min_qty AND NOT no_alert");
+    const help = await one("SELECT COUNT(*)::int AS c FROM pos_help WHERE branch_id=$1 AND status='new'");
+    const online = await one("SELECT COUNT(*)::int AS c FROM pos_orders o LEFT JOIN pos_groups g ON g.id=o.group_id WHERE o.branch_id=$1 AND o.status='pending' AND o.source IN ('self','group') AND NOT (g.kind IS NOT NULL AND g.kind='customer' AND g.status='open')");
+    const cards = (await cardBillsDue(b.id, 7)).length;
+    branches.push({ id: b.id, code: b.code, name: b.name, color: b.color, logo: b.logo || "", pending: pc, lowStock: low, help, online, cards });
+  }
+  const ids = br.map(b => b.id), idArr = "{" + ids.map(i => '"' + String(i).replace(/["\\]/g, "") + '"').join(",") + "}";
+  const pos = ids.length ? (await pool.query("SELECT * FROM purchase_orders WHERE branch_id = ANY($1::text[]) AND status IN ('pending','approved') ORDER BY created_at", [idArr])).rows.map(poOut) : [];
+  // รายการที่อนุมัติแล้วแต่ยังไม่ได้ซื้อ (สำหรับสั่งของรวม)
+  const openShop = ids.length ? (await pool.query("SELECT id, po_id FROM shop_items WHERE branch_id = ANY($1::text[]) AND status='open' AND po_id IS NOT NULL", [idArr])).rows : [];
+  const notBought = new Set(openShop.map(x => x.id));
+  const lines = [], photoN = {};
+  if (pos.length) (await pool.query("SELECT po_id, COUNT(*)::int AS c FROM shop_files WHERE po_id = ANY($1::text[]) GROUP BY po_id", ["{" + pos.map(p => '"' + p.id + '"').join(",") + "}"])).rows.forEach(r => { photoN[r.po_id] = Number(r.c); });
+  for (const p of pos) for (const l of p.lines) {
+    if (l.st === "no") continue;
+    const state = p.status === "pending" && !l.st ? "pending" : "approved";
+    if (state === "approved" && !notBought.has(l.shopId)) continue;
+    lines.push({ photos: photoN[p.id] || 0, poId: p.id, poNo: p.poNo, branchId: p.branchId, date: p.date, createdBy: p.createdBy, shopId: l.shopId, itemId: l.itemId || "", name: l.name, category: l.category || "", qty: l.qty, unit: l.unit || "", price: l.price || 0, note: l.note || "", left: l.left, state });
+  }
+  return { branches, lines, reasons: PO_REASONS };
+});
+const PO_REASONS = ["ไม่มีของ / ของหมด", "ราคาสูงเกินไป", "ยังมีของพอ / สั่งเกินจำเป็น", "รอสั่งรอบหน้า"];
+route("POST", "/api/admin/po/decide", async ctx => {
+  needAdmin(ctx);
+  const b = ctx.body || {}, ok = b.approve !== false, reason = str(b.reason, 300);
+  const items = (Array.isArray(b.items) ? b.items : []).slice(0, 1000);
+  if (!items.length) throw bad("กรุณาเลือกรายการ");
+  if (!ok && !reason) throw bad("กรุณาเลือกเหตุผลที่ไม่อนุมัติ");
+  const byPo = {}; items.forEach(x => { if (x && x.poId && x.shopId) (byPo[String(x.poId)] = byPo[String(x.poId)] || {})[String(x.shopId)] = { ok, reason }; });
+  let approved = 0, rejected = 0, skipped = 0;
+  for (const poId of Object.keys(byPo)) {
+    const p = (await pool.query("SELECT * FROM purchase_orders WHERE id=$1", [poId])).rows[0];
+    if (!p || p.status !== "pending") { skipped++; continue; }
+    try { const r = await poDecide(ctx, p, byPo[poId], false); approved += r.approved; rejected += r.rejected; } catch (e) { skipped++; }
+  }
+  if (!approved && !rejected) throw bad("ไม่มีรายการที่รออนุมัติ (อาจถูกอนุมัติไปแล้ว)");
+  return { ok: true, approved, rejected, skipped };
+});
 async function activityQuery(q, branchId) {
   const lim = Math.min(5000, Math.max(10, num(q.limit, 1000)));
   const params = []; let where = "WHERE 1=1";
@@ -3572,6 +3627,7 @@ function calcRecord(b, type) {
     if (price < 0) throw bad("ราคาต่อหน่วยต้องไม่ติดลบ");
     const line = { name, category, qty, unit: str(it.unit, 30), price, amount: r2(qty * price) };
     if (type !== "income" && it.stockItemId) line.stockItemId = str(it.stockItemId, 100);
+    if (type !== "income" && it.shopId) line.shopId = str(it.shopId, 100);
     items.push(line);
   }
   if (!items.length) throw bad("กรุณาใส่รายการอย่างน้อย 1 บรรทัด");
@@ -3698,6 +3754,7 @@ async function saveRecord(ctx, existing) {
       [...vals, ctx.session.actor, now(), id]);
   }
   await applyRecordStock(ctx, id, { type, date, docNo, items: c.items, subtotal: c.subtotal, discount: c.discount });
+  await linkShopRows(ctx, id, type === "income" ? [] : c.items);
   const TYPE_TH = { income: "รายรับ", expense: "รายจ่าย", invest: "สินทรัพย์/งบลงทุน" };
   await logActivity(ctx, existing ? "record_edit" : "record_add", (existing ? "แก้ไข" : "บันทึก") + TYPE_TH[type] + " " + docNo + " ฿" + c.total.toLocaleString("en-US", { minimumFractionDigits: 2 }), ctx.branch.id);
   const { rows } = await pool.query("SELECT * FROM records WHERE id=$1", [id]);
@@ -3722,6 +3779,7 @@ route("DELETE", B + "/records/:id", async ctx => {
   const rows = [await getRecordFor(ctx, "edit")];
   if (SOURCE_LOCK[rows[0].source]) throw bad(SOURCE_LOCK[rows[0].source]);
   await applyRecordStock(ctx, rows[0].id, null);
+  await linkShopRows(ctx, rows[0].id, []);
   await pool.query("DELETE FROM files WHERE record_id=$1", [rows[0].id]);
   await pool.query("DELETE FROM records WHERE id=$1", [rows[0].id]);
   await logActivity(ctx, "record_delete", "ลบเอกสาร " + rows[0].doc_no + " ฿" + Number(rows[0].total).toFixed(2), ctx.branch.id);
@@ -3755,7 +3813,7 @@ route("POST", B + "/records/:id/files", async ctx => {
   const size = Math.floor(data.length * 3 / 4);
   if (size > 8 * 1024 * 1024) throw bad("ไฟล์ใหญ่เกิน 8MB");
   const cnt = await pool.query("SELECT COUNT(*)::int AS c FROM files WHERE record_id=$1", [ctx.params.id]);
-  if (Number(cnt.rows[0].c) >= 10) throw bad("แนบไฟล์ได้สูงสุด 10 ไฟล์ต่อเอกสาร");
+  if (Number(cnt.rows[0].c) >= 20) throw bad("แนบไฟล์ได้สูงสุด 20 ไฟล์ต่อเอกสาร");
   const id = uid();
   await pool.query("INSERT INTO files (id,record_id,branch_id,filename,mime,size,data,created_by,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
     [id, ctx.params.id, ctx.branch.id, str(ctx.body.filename, 200) || "file", mime, size, data, ctx.session.actor, now()]);
@@ -4317,7 +4375,7 @@ const stockBoss = ctx => !!(ctx.perms.full || ctx.perms.approve.stock);
 const poForViewer = (p, ctx) => stockBoss(ctx) ? p : { ...p, total: 0, hidePrice: true, lines: p.lines.map(l => ({ ...l, price: null })) };
 function poOut(p) {
   let lines = []; try { lines = JSON.parse(p.lines_json || "[]"); } catch (e) {}
-  return { id: p.id, poNo: p.po_no, date: p.po_date, status: p.status, note: p.note || "", lines, total: r2(lines.reduce((a, l) => a + (Number(l.qty) || 0) * (Number(l.price) || 0), 0)),
+  return { id: p.id, branchId: p.branch_id, poNo: p.po_no, date: p.po_date, status: p.status, note: p.note || "", lines, total: r2(lines.filter(l => l.st !== "no").reduce((a, l) => a + (Number(l.qty) || 0) * (Number(l.price) || 0), 0)),
     createdBy: p.created_by || "", createdAt: Number(p.created_at), approvedBy: p.approved_by || "", approvedAt: Number(p.approved_at) || null, reason: p.reason || "" };
 }
 async function nextPoNo(bid, date) {
@@ -4331,6 +4389,7 @@ route("POST", B + "/shopping/po", async ctx => {
   const b = ctx.body || {}; const raw = (Array.isArray(b.lines) ? b.lines : []).slice(0, 200);
   if (!raw.length) throw bad("กรุณาเลือกรายการที่จะซื้ออย่างน้อย 1 รายการ");
   const date = todayBkk(), boss = stockBoss(ctx), poId = uid(), lines = [], rowIds = [];
+  (Array.isArray(b.photos) ? b.photos : []).slice(0, 10).forEach(shopFileCheck);
   for (const l of raw) {
     const q = num(l.qty, NaN); if (!(q > 0)) throw bad("กรุณาใส่จำนวนที่จะซื้อให้ครบทุกรายการ");
     let row = null, it = null;
@@ -4344,7 +4403,7 @@ route("POST", B + "/shopping/po", async ctx => {
       if (!row) { const id = uid(); await pool.query("INSERT INTO shop_items (id,branch_id,item_id,name,category,unit,status,created_by,created_at) VALUES ($1,$2,$3,$4,$5,$6,'open',$7,$8)", [id, ctx.branch.id, it ? it.id : null, name, it ? (it.category || "") : str(l.category, 120), uf.unit, ctx.session.actor, now()]); row = { id }; }
     }
     const price = l.price === "" || l.price == null ? (it ? r2(Number(it.avg_cost) * uf.f) : 0) : Math.max(0, num(l.price, 0));
-    await pool.query("UPDATE shop_items SET qty=$1, unit=$2, note=$3, po_id=$4 WHERE id=$5", [r4(q), uf.unit, str(l.note, 300) || null, poId, row.id]);
+    await pool.query("UPDATE shop_items SET qty=$1, unit=$2, note=$3, po_id=$4, reject_reason=NULL WHERE id=$5", [r4(q), uf.unit, str(l.note, 300) || null, poId, row.id]);
     rowIds.push(row.id);
     lines.push({ shopId: row.id, itemId: it ? it.id : "", name, category: it ? (it.category || "") : (row.category || str(l.category, 120)), qty: r4(q), unit: uf.unit, price: r2(price), note: str(l.note, 300),
       baseQty: it ? r4(q * uf.f) : null, baseUnit: it ? (it.unit || "") : "", left: it ? r4(Number(it.qty)) : null });
@@ -4352,6 +4411,7 @@ route("POST", B + "/shopping/po", async ctx => {
   const poNo = await nextPoNo(ctx.branch.id, date);
   await pool.query("INSERT INTO purchase_orders (id,branch_id,po_no,po_date,status,note,lines_json,created_by,created_at,approved_by,approved_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
     [poId, ctx.branch.id, poNo, date, boss ? "approved" : "pending", str(b.note, 300), JSON.stringify(lines), ctx.session.actor, now(), boss ? ctx.session.actor : null, boss ? now() : null]);
+  for (const f of (Array.isArray(b.photos) ? b.photos : []).slice(0, 10)) await shopFileAdd(ctx, f, poId, [], "po");
   await logActivity(ctx, "po_create", (boss ? "สร้างใบสั่งซื้อ " : "ส่งขออนุมัติซื้อ ") + poNo + " · " + lines.length + " รายการ: " + lines.slice(0, 5).map(l => l.name + " " + l.qty + " " + l.unit).join(", "), ctx.branch.id);
   return { ok: true, id: poId, poNo, pending: !boss };
 });
@@ -4359,15 +4419,16 @@ route("GET", B + "/shopping/po/:id", async ctx => {
   await needBranch(ctx, "stock", "view");
   const p = (await pool.query("SELECT * FROM purchase_orders WHERE id=$1 AND branch_id=$2", [ctx.params.id, ctx.branch.id])).rows[0];
   if (!p) throw new HttpError(404, "ไม่พบใบสั่งซื้อ");
-  return { po: poForViewer(poOut(p), ctx) };
+  const po = poForViewer(poOut(p), ctx); po.files = (await shopFilesOf(ctx.branch.id, [p.id], po.lines.map(l => l.shopId))).map(shopFileOut);
+  return { po };
 });
 route("POST", B + "/shopping/po/:id/approve", async ctx => {
   await needBranch(ctx, "stock", "view"); if (!stockBoss(ctx)) throw new HttpError(403, "ต้องเป็นผู้อนุมัติสต็อก");
   const p = (await pool.query("SELECT * FROM purchase_orders WHERE id=$1 AND branch_id=$2", [ctx.params.id, ctx.branch.id])).rows[0];
   if (!p) throw new HttpError(404, "ไม่พบใบสั่งซื้อ"); if (p.status !== "pending") throw bad("ใบนี้ไม่ได้รออนุมัติ");
-  await pool.query("UPDATE purchase_orders SET status='approved', approved_by=$1, approved_at=$2 WHERE id=$3", [ctx.session.actor, now(), p.id]);
-  await logActivity(ctx, "po_approve", "อนุมัติใบสั่งซื้อ " + p.po_no, ctx.branch.id);
-  return { ok: true };
+  // ส่ง reject: [{shopId, reason}] = ไม่อนุมัติบางรายการ ที่เหลืออนุมัติทั้งหมด
+  const dec = {}; (Array.isArray((ctx.body || {}).reject) ? ctx.body.reject : []).forEach(x => { if (x && x.shopId) dec[String(x.shopId)] = { ok: false, reason: str(x.reason, 300) }; });
+  return poDecide(ctx, p, dec, true);
 });
 // ไม่อนุมัติ / ยกเลิก → รายการกลับไปอยู่ในลิสต์ "ต้องซื้อ"
 route("POST", B + "/shopping/po/:id/reject", async ctx => {
@@ -4380,11 +4441,33 @@ route("POST", B + "/shopping/po/:id/reject", async ctx => {
   const bought = Number((await pool.query("SELECT COUNT(*) AS c FROM shop_items WHERE po_id=$1 AND status<>'open'", [p.id])).rows[0].c) || 0;
   if (bought) throw bad("มีรายการในใบนี้ซื้อแล้ว " + bought + " รายการ — ยกเลิกทั้งใบไม่ได้");
   const st = own && !stockBoss(ctx) ? "cancelled" : (p.status === "pending" ? "rejected" : "cancelled");
-  await pool.query("UPDATE purchase_orders SET status=$1, reason=$2, approved_by=$3, approved_at=$4 WHERE id=$5", [st, str(ctx.body && ctx.body.reason, 300), ctx.session.actor, now(), p.id]);
-  await pool.query("UPDATE shop_items SET po_id=NULL WHERE po_id=$1 AND status='open'", [p.id]);
-  await logActivity(ctx, "po_" + st, (st === "rejected" ? "ไม่อนุมัติใบสั่งซื้อ " : "ยกเลิกใบสั่งซื้อ ") + p.po_no, ctx.branch.id);
+  const rsn = str(ctx.body && ctx.body.reason, 300);
+  if (st === "rejected" && !rsn) throw bad("กรุณาเลือกเหตุผลที่ไม่อนุมัติ");
+  await pool.query("UPDATE purchase_orders SET status=$1, reason=$2, approved_by=$3, approved_at=$4 WHERE id=$5", [st, rsn, ctx.session.actor, now(), p.id]);
+  await pool.query("UPDATE shop_items SET po_id=NULL, reject_reason=$2 WHERE po_id=$1 AND status='open'", [p.id, st === "rejected" ? rsn : null]);
+  await logActivity(ctx, "po_" + st, (st === "rejected" ? "ไม่อนุมัติใบสั่งซื้อ " : "ยกเลิกใบสั่งซื้อ ") + p.po_no + (rsn ? " · เหตุผล: " + rsn : ""), ctx.branch.id);
   return { ok: true, status: st };
 });
+// ตัดสินใบขอซื้อรายรายการ: dec = { shopId: {ok, reason} } · rest=true → รายการที่ยังไม่ตัดสินถือว่าอนุมัติ
+// รายการที่ไม่อนุมัติ → กลับไปอยู่ในลิสต์ "ต้องซื้อ" พร้อมเหตุผล · ครบทุกรายการแล้ว: มีอนุมัติ ≥1 = อนุมัติ, ไม่มีเลย = ไม่อนุมัติ
+async function poDecide(ctx, p, dec, rest) {
+  let lines = []; try { lines = JSON.parse(p.lines_json || "[]"); } catch (e) {}
+  const okN = [], noN = [];
+  for (const l of lines) {
+    if (l.st) continue;
+    const d = dec[l.shopId] || (rest ? { ok: true } : null); if (!d) continue;
+    if (!d.ok && !d.reason) throw bad("กรุณาเลือกเหตุผลที่ไม่อนุมัติ \"" + l.name + "\"");
+    l.st = d.ok ? "ok" : "no"; if (!d.ok) l.reason = d.reason;
+    if (d.ok) okN.push(l.name); else { noN.push(l.name + " (" + d.reason + ")"); await pool.query("UPDATE shop_items SET po_id=NULL, reject_reason=$2 WHERE id=$1 AND po_id=$3 AND status='open'", [l.shopId, d.reason, p.id]); }
+  }
+  if (!okN.length && !noN.length) throw bad("ไม่มีรายการที่ต้องตัดสิน");
+  const open = lines.some(l => !l.st), anyOk = lines.some(l => l.st === "ok");
+  const st = open ? "pending" : anyOk ? "approved" : "rejected";
+  await pool.query("UPDATE purchase_orders SET lines_json=$1, status=$2, approved_by=$3, approved_at=$4, reason=$5 WHERE id=$6",
+    [JSON.stringify(lines), st, open ? null : ctx.session.actor, open ? null : now(), st === "rejected" ? "ไม่อนุมัติทุกรายการ" : (p.reason || null), p.id]);
+  await logActivity(ctx, st === "rejected" ? "po_rejected" : "po_approve", p.po_no + ": " + (okN.length ? "อนุมัติ " + okN.length + " รายการ" : "") + (noN.length ? (okN.length ? " · " : "") + "ไม่อนุมัติ " + noN.join(", ") : "") + (open ? " · ยังเหลือรอพิจารณา " + lines.filter(l => !l.st).length + " รายการ" : ""), p.branch_id);
+  return { ok: true, status: st, approved: okN.length, rejected: noN.length };
+}
 async function closePoIfDone(poId) {
   if (!poId) return;
   const left = Number((await pool.query("SELECT COUNT(*) AS c FROM shop_items WHERE po_id=$1 AND status='open'", [poId])).rows[0].c) || 0;
@@ -4395,13 +4478,13 @@ async function closePoIfDone(poId) {
 function shopOut(r, ctx) {
   return { id: r.id, itemId: r.item_id || "", name: r.name, category: r.category || "", qty: r.qty == null ? null : Number(r.qty), unit: r.unit || "", note: r.note || "",
     status: r.status, boughtQty: r.bought_qty == null ? null : Number(r.bought_qty), boughtUnit: r.bought_unit || "", boughtPrice: r.bought_price == null || !stockBoss(ctx) ? null : Number(r.bought_price),
-    moveId: r.move_id || "", pending: !!r.pending, poId: r.po_id || "", moveStatus: r.move_status || "", createdBy: r.created_by || "", createdAt: Number(r.created_at), boughtBy: r.bought_by || "", boughtAt: Number(r.bought_at) || null,
-    canUndo: r.status === "bought" && (!!ctx.perms.approve.stock || (r.bought_by === ctx.session.actor && (r.move_status === "pending" || !r.move_id || bkkDateOf(Number(r.bought_at)) === todayBkk()))) };
+    moveId: r.move_id || "", pending: !!r.pending, poId: r.po_id || "", rejectReason: r.reject_reason || "", recordId: r.record_id || "", recordNo: r.record_no || "", needRec: !!r.need_rec, moveStatus: r.move_status || "", createdBy: r.created_by || "", createdAt: Number(r.created_at), boughtBy: r.bought_by || "", boughtAt: Number(r.bought_at) || null,
+    canUndo: r.status === "bought" && !r.record_id && (!!ctx.perms.approve.stock || (r.bought_by === ctx.session.actor && (r.move_status === "pending" || !r.move_id || bkkDateOf(Number(r.bought_at)) === todayBkk()))) };
 }
 route("GET", B + "/shopping", async ctx => {
   await needBranch(ctx, "stock", "view");
   const since = now() - 3 * 86400000;
-  const { rows } = await pool.query(`SELECT s.*, m.status AS move_status FROM shop_items s LEFT JOIN stock_moves m ON m.id=s.move_id
+  const { rows } = await pool.query(`SELECT s.*, m.status AS move_status, rc.doc_no AS record_no FROM shop_items s LEFT JOIN stock_moves m ON m.id=s.move_id LEFT JOIN records rc ON rc.id=s.record_id
     WHERE s.branch_id=$1 AND (s.status='open' OR (s.status='bought' AND s.bought_at>=$2)) ORDER BY s.status, s.category, s.created_at`, [ctx.branch.id, since]);
   // ของใกล้หมด (คงเหลือ ≤ จุดสั่งซื้อ) ที่ยังไม่อยู่ในลิสต์ → แสดงเป็นรายการอัตโนมัติ
   const low = (await pool.query(`SELECT id, name, category, unit, units, qty, min_qty, avg_cost FROM stock_items i WHERE branch_id=$1 AND active=TRUE AND min_qty>0 AND qty<=min_qty
@@ -4449,6 +4532,122 @@ route("DELETE", B + "/shopping/:id", async ctx => {
   return { ok: true };
 });
 // ติ๊ก "ซื้อแล้ว": ใส่จำนวน + หน่วย + ราคาต่อหน่วย → รับเข้าสต็อก (ผู้ไม่มีสิทธิ์อนุมัติ = รออนุมัติ ตามกติกาเดิม)
+// v3.5 ผูก "รายการที่จะซื้อ" กับเอกสารรายจ่าย: บรรทัดที่มี shopId = ซื้อแล้ว + ลงบัญชีด้วยเอกสารนี้ (สต็อกเข้าตามเอกสาร)
+// เอาบรรทัดออก/ลบเอกสาร → กลับเป็น "ซื้อแล้ว รอลงบัญชี" ให้ดึงใหม่ได้
+async function linkShopRows(ctx, recId, items) {
+  const want = new Map(); (items || []).forEach(l => { if (l.shopId) want.set(l.shopId, l); });
+  const cur = (await pool.query("SELECT id, po_id FROM shop_items WHERE record_id=$1", [recId])).rows;
+  for (const r of cur) if (!want.has(r.id)) await pool.query("UPDATE shop_items SET record_id=NULL, need_rec=TRUE WHERE id=$1", [r.id]);
+  for (const [sid, l] of want) {
+    const r = (await pool.query("SELECT s.*, p.status AS po_status FROM shop_items s LEFT JOIN purchase_orders p ON p.id=s.po_id WHERE s.id=$1 AND s.branch_id=$2", [sid, ctx.branch.id])).rows[0];
+    if (!r) continue;
+    if (r.record_id && r.record_id !== recId) throw bad("\"" + r.name + "\" ถูกลงบัญชีในเอกสารอื่นแล้ว");
+    if (r.status === "open" && r.po_status === "pending") throw bad("\"" + r.name + "\" ยังรออนุมัติ — อนุมัติก่อน");
+    if (r.status !== "open" && !r.need_rec && r.record_id !== recId) throw bad("\"" + r.name + "\" บันทึกซื้อแล้วแบบรับเข้าสต็อกตรง ดึงซ้ำไม่ได้");
+    if (r.status === "open") await pool.query("UPDATE shop_items SET status='bought', bought_qty=$1, bought_unit=$2, bought_price=$3, bought_by=$4, bought_at=$5, record_id=$6, need_rec=FALSE, reject_reason=NULL WHERE id=$7",
+      [l.qty, l.unit || r.unit, l.price, ctx.session.actor, now(), recId, r.id]);
+    else await pool.query("UPDATE shop_items SET record_id=$1, need_rec=FALSE, bought_qty=$2, bought_unit=$3, bought_price=$4 WHERE id=$5", [recId, l.qty, l.unit || r.unit, l.price, r.id]);
+    if (r.po_id) await closePoIfDone(r.po_id);
+  }
+  await copyShopFilesToRecord(ctx, recId, [...want.keys()]);
+}
+// รูปประกอบการสั่งซื้อ (ตอนขอซื้อ/อนุมัติ และตอนซื้อ) → คัดลอกเป็นไฟล์แนบของเอกสารรายจ่ายอัตโนมัติ
+function shopFileCheck(f) {
+  const mime = str(f && f.mime, 100), data = String((f && f.data) || "").replace(/^data:[^,]*,/, "");
+  if (!/^(image\/(png|jpeg|webp|gif|heic)|application\/pdf)$/.test(mime)) throw bad("แนบได้เฉพาะรูปภาพหรือ PDF");
+  if (!/^[A-Za-z0-9+/=]+$/.test(data)) throw bad("ไฟล์ไม่ถูกต้อง");
+  const size = Math.floor(data.length * 3 / 4); if (size > 8 * 1024 * 1024) throw bad("ไฟล์ใหญ่เกิน 8MB");
+  return { mime, data, size, filename: str(f.filename, 200) || "photo" };
+}
+async function shopFileAdd(ctx, f, poId, shopIds, kind) {
+  const x = shopFileCheck(f), id = uid();
+  await pool.query("INSERT INTO shop_files (id,branch_id,po_id,shop_ids,kind,filename,mime,size,data,created_by,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+    [id, ctx.branch.id, poId || null, (shopIds || []).join(","), kind, x.filename, x.mime, x.size, x.data, ctx.session.actor, now()]);
+  return id;
+}
+const shopFileOut = f => ({ id: f.id, poId: f.po_id || "", kind: f.kind, filename: f.filename, mime: f.mime, size: Number(f.size) || 0, createdBy: f.created_by || "", createdAt: Number(f.created_at) });
+async function shopFilesOf(bid, poIds, shopIds) {
+  const po = "{" + (poIds || []).map(i => '"' + String(i).replace(/["\\]/g, "") + '"').join(",") + "}";
+  const rows = (await pool.query("SELECT id, po_id, shop_ids, kind, filename, mime, size, created_by, created_at FROM shop_files WHERE branch_id=$1 AND (po_id = ANY($2::text[]) OR shop_ids<>'') ORDER BY created_at", [bid, po])).rows;
+  const sids = new Set(shopIds || []);
+  return rows.filter(f => (f.po_id && (poIds || []).includes(f.po_id)) || (f.shop_ids || "").split(",").some(s => sids.has(s)));
+}
+async function copyShopFilesToRecord(ctx, recId, shopIds) {
+  if (!shopIds.length) return;
+  const rows = (await pool.query("SELECT DISTINCT po_id FROM shop_items WHERE id = ANY($1::text[]) AND po_id IS NOT NULL", ["{" + shopIds.map(i => '"' + String(i).replace(/["\\]/g, "") + '"').join(",") + "}"])).rows;
+  const fl = await shopFilesOf(ctx.branch.id, rows.map(r => r.po_id), shopIds);
+  let n = Number((await pool.query("SELECT COUNT(*)::int AS c FROM files WHERE record_id=$1", [recId])).rows[0].c) || 0;
+  for (const f of fl) {
+    if (n >= 20) break;
+    if ((await pool.query("SELECT 1 FROM files WHERE record_id=$1 AND src_id=$2", [recId, f.id])).rows[0]) continue;
+    await pool.query("INSERT INTO files (id,record_id,branch_id,filename,mime,size,data,created_by,created_at,src_id) SELECT $1,$2,branch_id,filename,mime,size,data,created_by,$3,id FROM shop_files WHERE id=$4", [uid(), recId, now(), f.id]);
+    n++;
+  }
+}
+route("POST", B + "/shopping/files", async ctx => {
+  await needBranch(ctx, "stock", "edit");
+  const b = ctx.body || {}; const poId = str(b.poId, 100);
+  const p = (await pool.query("SELECT id, po_no FROM purchase_orders WHERE id=$1 AND branch_id=$2", [poId, ctx.branch.id])).rows[0];
+  if (!p) throw new HttpError(404, "ไม่พบใบสั่งซื้อ");
+  if (Number((await pool.query("SELECT COUNT(*)::int AS c FROM shop_files WHERE po_id=$1", [p.id])).rows[0].c) >= 10) throw bad("แนบรูปได้สูงสุด 10 รูปต่อใบ");
+  const id = await shopFileAdd(ctx, b, p.id, [], str(b.kind, 20) || "po");
+  await logActivity(ctx, "po_file", "แนบรูปในใบสั่งซื้อ " + p.po_no, ctx.branch.id);
+  return { ok: true, id };
+});
+route("GET", B + "/shopping/files", async ctx => {
+  await needBranch(ctx, ["stock", "expense"], "view");
+  const poId = str(ctx.query.poId, 100);
+  const sh = (await pool.query("SELECT id FROM shop_items WHERE po_id=$1 AND branch_id=$2", [poId, ctx.branch.id])).rows.map(r => r.id);
+  return { files: (await shopFilesOf(ctx.branch.id, [poId], sh)).map(shopFileOut) };
+});
+route("GET", B + "/shopping/files/:fid", async (ctx, req, res) => {
+  await needBranch(ctx, ["stock", "expense"], "view");
+  const f = (await pool.query("SELECT * FROM shop_files WHERE id=$1 AND branch_id=$2", [ctx.params.fid, ctx.branch.id])).rows[0];
+  if (!f) throw new HttpError(404, "ไม่พบไฟล์");
+  const buf = Buffer.from(f.data, "base64");
+  res.writeHead(200, { "Content-Type": f.mime, "Content-Length": buf.length, "Cache-Control": "private, max-age=3600", "Content-Disposition": "inline; filename*=UTF-8''" + encodeURIComponent(f.filename || "file"), "X-Content-Type-Options": "nosniff" });
+  res.end(buf); return undefined;
+});
+route("DELETE", B + "/shopping/files/:fid", async ctx => {
+  await needBranch(ctx, "stock", "edit");
+  const f = (await pool.query("SELECT * FROM shop_files WHERE id=$1 AND branch_id=$2", [ctx.params.fid, ctx.branch.id])).rows[0];
+  if (!f) throw new HttpError(404, "ไม่พบไฟล์");
+  if (!stockBoss(ctx) && f.created_by !== ctx.session.actor) throw new HttpError(403, "ลบได้เฉพาะรูปที่ตัวเองแนบ");
+  await pool.query("DELETE FROM shop_files WHERE id=$1", [f.id]);
+  return { ok: true };
+});
+// ซื้อแล้ว (หลายรายการ) แต่ยังไม่ลงบัญชี/ยังไม่เข้าสต็อก → ไปดึงที่หน้า รายจ่าย ทีหลัง (เลือกบางรายการได้)
+route("POST", B + "/shopping/receive", async ctx => {
+  await needBranch(ctx, "stock", "edit");
+  if (!stockBoss(ctx)) throw new HttpError(403, "การบันทึกซื้อสำหรับผู้จัดการ/ผู้อนุมัติสต็อก");
+  const lines = (Array.isArray((ctx.body || {}).lines) ? ctx.body.lines : []).slice(0, 300);
+  if (!lines.length) throw bad("กรุณาเลือกรายการที่ซื้อแล้ว");
+  const names = [], pos = new Set();
+  (Array.isArray(ctx.body.photos) ? ctx.body.photos : []).slice(0, 10).forEach(shopFileCheck);
+  for (const l of lines) {
+    const r = (await pool.query("SELECT s.*, p.status AS po_status FROM shop_items s LEFT JOIN purchase_orders p ON p.id=s.po_id WHERE s.id=$1 AND s.branch_id=$2", [str(l.shopId, 100), ctx.branch.id])).rows[0];
+    if (!r) throw bad("ไม่พบรายการ"); if (r.status !== "open") throw bad("\"" + r.name + "\" บันทึกซื้อไปแล้ว");
+    if (r.po_status === "pending") throw bad("\"" + r.name + "\" ยังรออนุมัติ");
+    const q = num(l.qty, NaN), pr = l.price === "" || l.price == null ? null : num(l.price, NaN);
+    if (!(q > 0)) throw bad("กรุณาใส่จำนวนที่ซื้อ: " + r.name);
+    if (pr != null && !(pr >= 0)) throw bad("ราคาไม่ถูกต้อง: " + r.name);
+    await pool.query("UPDATE shop_items SET status='bought', bought_qty=$1, bought_unit=$2, bought_price=$3, bought_by=$4, bought_at=$5, need_rec=TRUE, note=COALESCE(NULLIF($6,''), note) WHERE id=$7",
+      [r4(q), str(l.unit, 30) || r.unit, pr == null ? null : r4(pr), ctx.session.actor, now(), str(l.note, 300), r.id]);
+    names.push(r.name + " " + r4(q) + " " + (str(l.unit, 30) || r.unit || "") + (pr != null ? " @" + pr : "")); if (r.po_id) pos.add(r.po_id);
+  }
+  for (const p of pos) await closePoIfDone(p);
+  const ph = (Array.isArray(ctx.body.photos) ? ctx.body.photos : []).slice(0, 10);
+  for (const f of ph) await shopFileAdd(ctx, f, null, lines.map(l => str(l.shopId, 100)), "receipt");
+  await logActivity(ctx, "shop_buy", "ซื้อแล้ว (รอลงบัญชี) " + names.length + " รายการ: " + names.slice(0, 8).join(", "), ctx.branch.id);
+  return { ok: true, count: names.length };
+});
+route("GET", B + "/shopping/unrecorded", async ctx => {
+  await needBranch(ctx, ["stock", "expense"], "view");
+  const { rows } = await pool.query(`SELECT s.*, p.po_no, i.unit AS item_unit FROM shop_items s LEFT JOIN purchase_orders p ON p.id=s.po_id LEFT JOIN stock_items i ON i.id=s.item_id
+    WHERE s.branch_id=$1 AND s.need_rec AND s.record_id IS NULL ORDER BY s.bought_at DESC LIMIT 500`, [ctx.branch.id]);
+  return { items: rows.map(r => ({ shopId: r.id, itemId: r.item_id || "", name: r.name, category: r.category || "", qty: Number(r.bought_qty) || Number(r.qty) || 1, unit: r.bought_unit || r.unit || "",
+    price: r.bought_price == null ? null : Number(r.bought_price), poNo: r.po_no || "", boughtBy: r.bought_by || "", boughtAt: Number(r.bought_at) || null, note: r.note || "" })) };
+});
 route("POST", B + "/shopping/buy", async ctx => {
   await needBranch(ctx, "stock", "edit");
   if (!stockBoss(ctx)) throw new HttpError(403, "การรับของเข้า (ติ๊กซื้อแล้ว) สำหรับผู้จัดการ/ผู้อนุมัติสต็อก");
@@ -4482,9 +4681,11 @@ route("POST", B + "/shopping/:id/undo", async ctx => {
   await needBranch(ctx, "stock", "edit");
   const r = (await pool.query("SELECT s.*, m.status AS move_status FROM shop_items s LEFT JOIN stock_moves m ON m.id=s.move_id WHERE s.id=$1 AND s.branch_id=$2", [ctx.params.id, ctx.branch.id])).rows[0];
   if (!r) throw new HttpError(404, "ไม่พบรายการ");
+  if (r.record_id) throw bad("รายการนี้ลงบัญชีในเอกสารรายจ่ายแล้ว — แก้ไข/ลบที่เอกสารรายจ่ายแทน");
   if (!shopOut(r, ctx).canUndo) throw new HttpError(403, "ยกเลิกได้เฉพาะคนที่ติ๊กเอง (วันเดียวกัน หรือยังรออนุมัติ) หรือผู้อนุมัติสต็อก");
   if (r.move_id) { const mv = (await pool.query("DELETE FROM stock_moves WHERE id=$1 RETURNING item_id", [r.move_id])).rows[0]; if (mv) await recomputeItem(mv.item_id); }
-  await pool.query("UPDATE shop_items SET status='open', bought_qty=NULL, bought_unit=NULL, bought_price=NULL, move_id=NULL, pending=FALSE, bought_by=NULL, bought_at=NULL WHERE id=$1", [r.id]);
+  if (r.record_id) throw bad("รายการนี้ลงบัญชีในเอกสารรายจ่ายแล้ว — แก้ไข/ลบที่เอกสารรายจ่ายแทน");
+  await pool.query("UPDATE shop_items SET status='open', bought_qty=NULL, bought_unit=NULL, bought_price=NULL, move_id=NULL, pending=FALSE, bought_by=NULL, bought_at=NULL, need_rec=FALSE WHERE id=$1", [r.id]);
   await closePoIfDone(r.po_id);
   await logActivity(ctx, "shop_undo", "ยกเลิกซื้อแล้ว: " + r.name + (r.move_id ? " (ลบรายการรับเข้าสต็อก)" : ""), ctx.branch.id);
   return { ok: true };
@@ -4958,6 +5159,8 @@ route("GET", B + "/approvals", async ctx => {
   if (ap.leave) out.leaves = (await pool.query("SELECT * FROM leaves WHERE branch_id=$1 AND status='pending' ORDER BY date_from, created_at", [bid])).rows.map(leaveOut);
   if (ap.advance) out.advances = (await pool.query("SELECT * FROM advances WHERE branch_id=$1 AND status='pending' ORDER BY req_date, created_at", [bid])).rows.map(advOut);
   if (ap.leave) out.ots = (await pool.query("SELECT * FROM ot_requests WHERE branch_id=$1 AND status='pending' ORDER BY work_date, created_at", [bid])).rows.map(otOut);
+  if (ap.stock) { out.pos = (await pool.query("SELECT * FROM purchase_orders WHERE branch_id=$1 AND status='pending' ORDER BY created_at", [bid])).rows.map(poOut);
+    for (const p of out.pos) p.files = (await shopFilesOf(bid, [p.id], [])).map(shopFileOut); }
   return out;
 });
 
@@ -5205,15 +5408,21 @@ route("POST", "/api/checkin/:bid", async (ctx, req) => {
     await logActivity(logCtx, "checkin_fail", (action === "in" ? "เช็คอิน" : "เช็คเอาท์") + " ไม่สำเร็จ: อยู่ห่างร้าน " + Math.round(dist) + " ม. (กำหนด " + radius + " ม.)", b.id, { lat, lng });
     throw bad("คุณอยู่ห่างจากร้าน " + Math.round(dist).toLocaleString("en-US") + " เมตร (ต้องอยู่ในระยะไม่เกิน " + radius.toLocaleString("en-US") + " เมตร)");
   }
+  return attPunch(b, e, action, logCtx, { req, lat, lng, acc, dist });
+});
+// บันทึกเวลาเข้า/ออก ณ เวลาปัจจุบัน (ใช้ทั้งหน้าเช็คอิน GPS และปุ่มลงเวลาในระบบ)
+async function attPunch(b, e, action, logCtx, o) {
+  const req = o.req, gps = o.lat != null, t = now(), day = bkkDateOf(t);
+  const todays = async () => (await pool.query("SELECT * FROM attendance WHERE employee_id=$1 AND work_date=$2 ORDER BY at", [e.id, day])).rows.map(attOut);
   const today = await todays();
   const last = today[today.length - 1];
   if (action === "auto") action = last && last.kind === "in" ? "out" : "in";
   if (action === "in" && last && last.kind === "in") throw bad("เช็คอินไปแล้วเมื่อ " + new Date(last.at + 7 * 3600000).toISOString().slice(11, 16) + " น. — กดเช็คเอาท์เมื่อเลิกงาน");
   if (action === "out" && (!last || last.kind !== "in")) throw bad("ยังไม่ได้เช็คอินวันนี้");
   const lateMin = action === "in" && !today.some(x => x.kind === "in") ? lateOf(b, t) : 0;
-  await pool.query(`INSERT INTO attendance (id,branch_id,employee_id,emp_name,work_date,kind,at,lat,lng,accuracy,distance,late_min,manual,ip,ua,created_by,created_at)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,FALSE,$13,$14,$15,$7)`,
-    [uid(), b.id, e.id, e.name, day, action, t, lat, lng, isFinite(acc) ? acc : null, dist, lateMin, clientIp(req), clientUa(req), "เช็คอินด้วยตัวเอง"]);
+  await pool.query(`INSERT INTO attendance (id,branch_id,employee_id,emp_name,work_date,kind,at,lat,lng,accuracy,distance,late_min,manual,note,ip,ua,created_by,created_at)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$7)`,
+    [uid(), b.id, e.id, e.name, day, action, t, gps ? o.lat : null, gps ? o.lng : null, gps && isFinite(o.acc) ? o.acc : null, gps ? o.dist : null, lateMin, !gps, gps ? null : "กดลงเวลาในระบบ (เวลาจริง)", clientIp(req), clientUa(req), gps ? "เช็คอินด้วยตัวเอง" : logCtx.session.actor]);
   let late = null, work = null;
   if (action === "in") { if (lateMin) late = await lateStats(e.id, day); }
   else { // ลงเวลาออก: คิดชั่วโมงทำงาน + OT
@@ -5226,9 +5435,22 @@ route("POST", "/api/checkin/:bid", async (ctx, req) => {
       work.otRequested = true;
     }
   }
-  await logActivity(logCtx, action === "in" ? "checkin" : "checkout", (action === "in" ? "ลงเวลาเข้างาน" : "ลงเวลาออกงาน") + " " + e.name + " ห่างร้าน " + Math.round(dist) + " ม." + (lateMin ? " · สาย " + lateMin + " นาที (เดือนนี้ครั้งที่ " + late.monthCount + ")" : "") + (work ? " · ทำงาน " + durTxt(work.workedMin) : ""), b.id, { lat, lng });
+  await logActivity(logCtx, action === "in" ? "checkin" : "checkout", (action === "in" ? "ลงเวลาเข้างาน" : "ลงเวลาออกงาน") + " " + e.name + (gps ? " ห่างร้าน " + Math.round(o.dist) + " ม." : " (กดในระบบ)") + (lateMin ? " · สาย " + lateMin + " นาที (เดือนนี้ครั้งที่ " + late.monthCount + ")" : "") + (work ? " · ทำงาน " + durTxt(work.workedMin) : ""), b.id, gps ? { lat: o.lat, lng: o.lng } : undefined);
   if (work && work.otRequested) await logActivity(logCtx, "ot_request", "ขออนุมัติ OT " + e.name + " " + durTxt(work.otMin) + " (" + day + ") (รออนุมัติ)", b.id);
-  return { ok: true, action, at: t, distance: Math.round(dist), lateMin, late, work, employee: { id: e.id, name: e.name }, today: await todays(), date: day };
+  return { ok: true, action, at: t, distance: gps ? Math.round(o.dist) : null, lateMin, late, work, employee: { id: e.id, name: e.name }, today: await todays(), date: day };
+}
+// ลงเวลาในระบบ: กดปุ่มเดียว บันทึกเวลาจริง ณ ตอนกด (ไม่ต้องใส่วันที่/เวลา)
+route("POST", B + "/attendance/now", async ctx => {
+  await needBranch(ctx, "attendance", "edit");
+  const e = await getEmp(ctx, (ctx.body || {}).employeeId);
+  const action = ["in", "out", "auto"].includes((ctx.body || {}).action) ? ctx.body.action : "auto";
+  return attPunch(ctx.branch, e, action, ctx, { req: ctx.req });
+});
+route("GET", B + "/attendance/today", async ctx => {
+  await needBranch(ctx, "attendance", "view");
+  const day = todayBkk();
+  const { rows } = await pool.query("SELECT * FROM attendance WHERE branch_id=$1 AND work_date=$2 ORDER BY at", [ctx.branch.id, day]);
+  return { date: day, entries: rows.map(attOut) };
 });
 route("GET", B + "/attendance", async ctx => {
   await needBranch(ctx, "attendance", "view");
