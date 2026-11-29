@@ -1263,7 +1263,7 @@ async function stockShop(c, st, self) {
   const rowH = x => { const on = st.sel[x.id] != null, it = itemOf(x);
     return `<div class="sh-row ${on ? "on" : ""}" data-sr="${x.id}"><button type="button" class="sh-box ${on ? "sel" : ""}" data-pick="${x.id}" ${ed ? "" : "disabled"}>${on ? "✓" : ""}</button>
       ${it && it.photoV ? `<span class="sh-img" data-pick3="${x.id}" style="background-image:url('${stockPhoto(it)}')"></span>` : `<span class="sh-img ph" data-pick3="${x.id}">${esc((x.name || "?").slice(0, 2))}</span>`}
-      <div class="grow" data-pick2="${x.id}"><div class="sh-name">${esc(x.name)}</div><div class="small muted">${info(x)}</div>${x.rejectReason ? `<div class="small neg">✗ ไม่อนุมัติครั้งก่อน: ${esc(x.rejectReason)}</div>` : ""}
+      <div class="grow" data-pick2="${x.id}"><div class="sh-name">${esc(x.name)}</div><div class="small muted">${info(x)}</div>${x.rejectReason ? `<div class="small neg">✗ ${/^ยกเลิก/.test(x.rejectReason) ? "" : "ไม่อนุมัติครั้งก่อน: "}${esc(x.rejectReason)}</div>` : ""}
         ${on ? `<div class="sh-edit" data-noprop><div class="q-step"><button type="button" data-sdec>−</button><input inputmode="decimal" data-sq value="${st.sel[x.id]}" placeholder="จำนวน"><button type="button" data-sinc>+</button></div>
           ${it && (it.units || []).length ? unitSel(it, unitOfSel(x), "data-su") : `<span class="u-txt">${esc(unitOfSel(x) || "หน่วย")}</span>`}${estOf(x) ? `<span class="small muted" data-sest>≈ ${fmt(st.sel[x.id] * estOf(x))}</span>` : ""}
           <input class="input sm sh-note" data-snote value="${esc(st.note[x.id] != null ? st.note[x.id] : (x.kind === "row" ? x.note || "" : ""))}" placeholder="หมายเหตุ (ไม่บังคับ) เช่น ยี่ห้อ / ขนาด"></div>` : ""}</div>
@@ -1274,7 +1274,7 @@ async function stockShop(c, st, self) {
       <div class="small muted">${thDate(p.date, true)} · ${esc(p.createdBy)} · ${p.lines.length} รายการ${p.total ? " · ≈ " + baht(p.total) : ""}${p.status === "approved" && done ? ` · ซื้อแล้ว ${done}/${p.lines.length}` : ""}${p.reason ? ` · <span class="neg">${esc(p.reason)}</span>` : ""}</div>
       <div class="small po-names">${esc(p.lines.map(l => l.name + " " + fmtQ(l.qty) + " " + l.unit).join(" · "))}</div></div></div>
       <div class="po-acts"><button class="btn sm" data-poview="${p.id}">${icon("print")} ดู / พิมพ์ PO</button>${p.status === "pending" && boss ? `<button class="btn sm primary" data-poap="${p.id}">${icon("check")} อนุมัติ</button><button class="btn sm" data-porj="${p.id}">ไม่อนุมัติ</button>` : ""}
-        ${p.status === "pending" && !boss && p.createdBy === S.binfo.me.name ? `<button class="btn sm ghost" data-pocancel="${p.id}">ยกเลิกคำขอ</button>` : ""}${p.status === "approved" && boss ? `<button class="btn sm primary" data-porecv="${p.id}">${icon("check")} บันทึกการซื้อ</button>` : ""}</div></div>`; };
+        ${p.status === "pending" && !boss && p.createdBy === S.binfo.me.name ? `<button class="btn sm ghost" data-pocancel="${p.id}">ยกเลิกคำขอ</button>` : ""}${p.status === "approved" && boss ? `<button class="btn sm primary" data-porecv="${p.id}">${icon("check")} บันทึกการซื้อ</button><button class="btn sm ghost danger-t" data-pocx="${p.id}">ยกเลิกใบสั่งซื้อ</button>` : ""}</div></div>`; };
   const cats = sortCats(open);
   body.innerHTML = `
     <div class="sh-steps"><div class="${open.length ? "on" : ""}"><b>${open.length}</b><span>ต้องซื้อ</span></div><div class="${pend.length ? "on warn" : ""}"><b>${pend.length}</b><span>รออนุมัติ</span></div><div class="${appr.length ? "on blue" : ""}"><b>${appr.length}</b><span>อนุมัติแล้ว รอซื้อ</span></div></div>
@@ -1296,6 +1296,7 @@ async function stockShop(c, st, self) {
     $("[data-pol]", bar).textContent = ids.map(id => { const x = findO(id); return x.name + " " + (num(st.sel[id]) > 0 ? fmtQ(st.sel[id]) + " " + unitOfSel(x) : "(ใส่จำนวน)"); }).join(" · "); };
   drawBar();
   $$("[data-porecv]", body).forEach(b => { b.onclick = () => receiveModal(b.dataset.porecv, rerender); });
+  $$("[data-pocx]", body).forEach(b => { b.onclick = () => poCancel(pos.find(x => x.id === b.dataset.pocx), null, rerender); });
   $$("[data-poview]", body).forEach(b => { b.onclick = () => poModal(pos.find(p => p.id === b.dataset.poview), d, items, boss, rerender); });
   $$("[data-poap]", body).forEach(b => { b.onclick = () => withBtn(b, async () => { await bapi("POST", "/shopping/po/" + b.dataset.poap + "/approve"); toast("อนุมัติใบขอซื้อแล้ว"); rerender(); askReceive(b.dataset.poap, rerender); }).catch(() => {}); });
   $$("[data-porj]", body).forEach(b => { b.onclick = async () => { const p = pos.find(x => x.id === b.dataset.porj); const why = await askPoReason("ไม่อนุมัติ " + esc(p ? p.poNo : "ใบขอซื้อ"), "รายการจะกลับไปอยู่ในลิสต์ “ต้องซื้อ” พร้อมเหตุผล · ถ้าจะไม่อนุมัติบางรายการ ไปที่หน้า “รออนุมัติ”"); if (!why) return;
@@ -1351,12 +1352,13 @@ function poModal(p, d, items, boss, after) {
     <div class="card sh-card">${p.lines.map(l => { const r = rowOf(l), b = r.status === "bought";
       if (l.st === "no") return `<div class="sh-row done" style="cursor:default;opacity:.75"><span class="sh-box">✗</span><div class="grow"><div class="sh-name" style="text-decoration:line-through">${esc(l.name)} ${fmtQ(l.qty)} ${esc(l.unit)}</div><div class="small neg">ไม่อนุมัติ: ${esc(l.reason || "")}</div></div></div>`;
       return `<div class="sh-row ${b ? "done" : ""}" style="cursor:default"><span class="sh-box ${b ? "on" : ""}">${b ? "✓" : ""}</span><div class="grow"><div class="sh-name">${esc(l.name)}</div><div class="small muted">${fmtQ(l.qty)} ${esc(l.unit)}${l.baseQty && l.baseUnit && l.baseUnit !== l.unit ? ` (= ${fmtQ(l.baseQty)} ${esc(l.baseUnit)})` : ""}${l.price ? ` · ≈ ${fmt(l.qty * l.price)}` : ""}${l.note ? ` · 📝 ${esc(l.note)}` : ""}${b ? ` · ซื้อแล้ว ${r.boughtQty ? fmtQ(r.boughtQty) + " " + esc(r.boughtUnit) : ""}${r.boughtPrice != null ? " @ " + fmt(r.boughtPrice) : ""}` : ""}</div></div>
-        ${boss && p.status === "approved" && !b && r.id ? `<button class="btn sm primary" data-pobuy="${r.id}">ซื้อแล้ว</button>` : ""}</div>`; }).join("")}</div>
+        ${boss && p.status === "approved" && !b && r.id ? `<button class="btn sm primary" data-pobuy="${r.id}">ซื้อแล้ว</button><button class="btn sm ghost danger-t" data-pocl="${r.id}">ยกเลิก</button>` : ""}</div>`; }).join("")}</div>
     ${p.total ? `<div class="cf-total">ประมาณการรวม <b>${baht(p.total)}</b></div>` : ""}
     <div class="section-t" style="margin:14px 0 6px">รูปประกอบ</div><div data-pophotos><div class="muted small">กำลังโหลด…</div></div>`,
     foot: `<button class="btn" data-close>ปิด</button>${boss && p.status === "approved" && p.lines.some(l => l.st !== "no" && (rowOf(l).status === "open")) ? `<button class="btn" data-recv>${icon("check")} บันทึกการซื้อ (จำนวน/ราคา)</button>` : ""}<button class="btn primary" data-print>${icon("print")} พิมพ์ PO</button>` });
   $("[data-print]", m.el).onclick = () => printPO(p, true);
   const rv = $("[data-recv]", m.el); if (rv) rv.onclick = () => { m.close(); receiveModal(p.id, after); };
+  $$("[data-pocl]", m.el).forEach(b => { b.onclick = () => { m.close(); poCancel(p, [b.dataset.pocl], after); }; });
   const loadPh = async () => { try { const f = (await bapi("GET", "/shopping/files?poId=" + p.id)).files; const box = $("[data-pophotos]", m.el); if (!box) return; const pp = { ...p, files: f }; box.innerHTML = poPhotosHtml(pp); bindPoPhotos(box, [pp], loadPh); } catch (e) {} };
   loadPh();
   $$("[data-pobuy]", m.el).forEach(b => { b.onclick = () => { const r = d.items.find(x => x.id === b.dataset.pobuy), l = p.lines.find(y => y.shopId === r.id);
@@ -1638,13 +1640,13 @@ function askReason(title) {
 }
 // เลือกเหตุผลไม่อนุมัติการสั่งซื้อ: ไม่มีของ / ราคาสูง / ... / อื่นๆ (พิมพ์รายละเอียด)
 const PO_REASONS = ["ไม่มีของ / ของหมด", "ราคาสูงเกินไป", "ยังมีของพอ / สั่งเกินจำเป็น", "รอสั่งรอบหน้า"];
-function askPoReason(title, sub) {
+function askPoReason(title, sub, okText) {
   return new Promise(res => {
     const m = openModal({ title, body: `${sub ? `<div class="muted small" style="margin-bottom:10px">${sub}</div>` : ""}<div class="rsn-list">${PO_REASONS.map((r, i) => `<label class="rsn"><input type="radio" name="rsn" value="${esc(r)}" ${i ? "" : "checked"}><span>${esc(r)}</span></label>`).join("")}
       <label class="rsn"><input type="radio" name="rsn" value="_other"><span>อื่นๆ (ระบุ)</span></label></div>
       <label class="field" data-oth hidden style="margin-top:8px"><span>รายละเอียด <em>*</em></span><textarea class="input" name="other" rows="2" placeholder="เช่น ให้ซื้อยี่ห้ออื่นแทน"></textarea></label>
       <label class="field" style="margin-top:8px" data-more><span>หมายเหตุเพิ่มเติม (ไม่บังคับ)</span><input class="input" name="more"></label>`,
-      foot: `<button class="btn" data-close>ยกเลิก</button><button class="btn danger solid" data-ok>ไม่อนุมัติ</button>` });
+      foot: `<button class="btn" data-close>ปิด</button><button class="btn danger solid" data-ok>${okText || "ไม่อนุมัติ"}</button>` });
     let done = false; const oc = m.close; m.close = () => { if (!done) { done = true; res(null); } oc(); }; $$("[data-close],[data-x]", m.el).forEach(b => { b.onclick = () => m.close(); });
     const sync = () => { const o = $("[name=rsn]:checked", m.el).value === "_other"; $("[data-oth]", m.el).hidden = !o; $("[data-more]", m.el).hidden = o; if (o) $("[name=other]", m.el).focus(); };
     $$("[name=rsn]", m.el).forEach(x => { x.onchange = sync; });
@@ -1661,6 +1663,13 @@ function poApproveCards(pos, after) {
       : `<div class="po-ap-l" data-pl="${esc(l.shopId)}"><span class="grow">${esc(l.name)} <b>${fmtQ(l.qty)} ${esc(l.unit)}</b>${l.price ? ` <span class="muted small">≈ ${fmt(l.qty * l.price)}</span>` : ""}${l.note ? `<div class="small muted">📝 ${esc(l.note)}</div>` : ""}<div class="small neg" data-plr></div></span><button class="btn sm" data-plx>ไม่อนุมัติ</button></div>`).join("")}</div>
     ${poPhotosHtml(p)}
     <div class="row" style="justify-content:flex-end;gap:8px;margin-top:8px"><button class="btn sm" data-porj>ไม่อนุมัติทั้งใบ</button><button class="btn sm primary" data-poyes>อนุมัติ</button></div></div>`).join("");
+}
+// ยกเลิกใบสั่งซื้อที่อนุมัติแล้ว: ทั้งใบ (shopIds = null) หรือบางรายการ — เฉพาะที่ยังไม่ได้ซื้อ
+async function poCancel(p, shopIds, after) {
+  const names = shopIds ? p.lines.filter(l => shopIds.includes(l.shopId)).map(l => l.name).join(", ") : "";
+  const why = await askPoReason(shopIds ? "ยกเลิกรายการ · " + esc(names) : "ยกเลิกใบสั่งซื้อ " + esc(p.poNo), shopIds ? "รายการจะออกจากใบสั่งซื้อ แล้วกลับไปเป็นร่างใน “ต้องซื้อ” พร้อมเหตุผล (ส่งขอซื้อใหม่ได้)" : "ทุกรายการที่ยังไม่ได้ซื้อจะกลับไปเป็นร่างใน “ต้องซื้อ” พร้อมเหตุผล · รายการที่ซื้อแล้ว/ลงบัญชีแล้วไม่ถูกยกเลิก", "ยืนยันยกเลิก");
+  if (!why) return;
+  try { const r = await bapi("POST", "/shopping/po/" + p.id + "/cancel", { reason: why, shopIds: shopIds || [] }); toast("ยกเลิกแล้ว " + r.cancelled + " รายการ · กลับไปเป็นร่างใน “ต้องซื้อ”" + (r.status === "cancelled" ? " · ยกเลิกทั้งใบ" : "")); after && after(); } catch (e) { toast(e.message, "bad"); }
 }
 // หลังอนุมัติ: ถามว่าจะบันทึกการซื้อ (จำนวน/ราคา) เลยไหม
 async function askReceive(poId, after) {
@@ -3800,11 +3809,14 @@ async function adminAttention(box, keep) {
       return `<tr class="po-g ${on ? "open" : ""}">${pend ? `<td><input type="checkbox" data-sg="${esc(g.k)}" ${st.sel[g.k] ? "checked" : ""}></td>` : ""}<td><button class="linkish" data-og="${esc(g.k)}"><b>${esc(g.name)}</b> <span class="muted">${on ? "▾" : "▸"}</span></button>${g.category ? `<div class="muted small">${esc(g.category)}</div>` : ""}</td>
         ${cols.map(b => `<td class="num">${g.by[b.id] ? `<b>${fmtQ(g.by[b.id])}</b>` : `<span class="muted">-</span>`}</td>`).join("")}<td class="num"><b class="po-tot">${fmtQ(g.lines.reduce((a, l) => a + Number(l.qty), 0))}</b> <span class="small">${esc(g.unit)}</span></td><td class="num">${gEst ? fmt(gEst) : "-"}</td></tr>
         ${on ? g.lines.map(l => `<tr class="po-sub">${pend ? "<td></td>" : ""}<td colspan="${cols.length + 3}"><div class="row wrap" style="gap:8px"><span class="grow"><b>${esc(bOf(l.branchId).name)}</b> · ${fmtQ(l.qty)} ${esc(l.unit)} · ${esc(l.poNo)}${l.photos ? ` · 📷 ${l.photos} รูป` : ""} · ขอโดย ${esc(l.createdBy)}${l.left != null ? ` · เหลือ ${fmtQ(l.left)}` : ""}${l.note ? `<br><span class="small">📝 ${esc(l.note)}</span>` : ""}</span>
-          ${pend ? `<button class="btn sm primary" data-l1="${l.poId}|${l.shopId}">อนุมัติ</button><button class="btn sm" data-l0="${l.poId}|${l.shopId}">ไม่อนุมัติ</button>` : ""}</div></td></tr>`).join("") : ""}`; }).join("")}</tbody>
+          ${pend ? `<button class="btn sm primary" data-l1="${l.poId}|${l.shopId}">อนุมัติ</button><button class="btn sm" data-l0="${l.poId}|${l.shopId}">ไม่อนุมัติ</button>` : `<button class="btn sm ghost danger-t" data-lcx="${l.branchId}|${l.poId}|${l.shopId}">ยกเลิก</button>`}</div></td></tr>`).join("") : ""}`; }).join("")}</tbody>
     <tfoot><tr>${pend ? "<td></td>" : ""}<td>รวม ${gl.length} รายการ</td>${cols.map(b => `<td class="num small">${lines.filter(l => l.branchId === b.id).length} รายการ</td>`).join("")}<td></td><td class="num">${grand ? fmt(grand) : "-"}</td></tr></tfoot></table></div>
     ${!pend ? `<div class="po-actbar"><span class="grow small muted">ซื้อมาแล้ว? บันทึกจำนวน/ราคาจริง แนบบิล แล้วลงค่าใช้จ่าย+เข้าสต็อก ที่สาขา:</span>${cols.map(b => `<button class="btn sm" data-recvb="${b.id}">${esc(b.name)} →</button>`).join("")}</div>` : ""}
     ${pend ? `<div class="po-actbar"><span class="grow small" data-selinfo></span><button class="btn" data-rjsel>ไม่อนุมัติที่เลือก</button><button class="btn primary" data-apsel>อนุมัติที่เลือก</button></div>` : ""}`}</div>`;
   const re = () => adminAttention(box, true).catch(e => toast(e.message, "bad"));
+  $$("[data-lcx]", box).forEach(b => { b.onclick = async () => { const [bid, poId, shopId] = b.dataset.lcx.split("|"), l = lines.find(x => x.shopId === shopId);
+    const why = await askPoReason("ยกเลิกรายการ · " + esc(l.name) + " (" + esc(bOf(bid).name) + ")", "รายการจะออกจากใบสั่งซื้อ แล้วกลับไปเป็นร่างใน “ต้องซื้อ” ของสาขา พร้อมเหตุผล", "ยืนยันยกเลิก"); if (!why) return;
+    try { await api("POST", "/api/b/" + bid + "/shopping/po/" + poId + "/cancel", { reason: why, shopIds: [shopId] }); toast("ยกเลิกแล้ว"); re(); } catch (e) { toast(e.message, "bad"); } }; });
   $$("[data-recvb]", box).forEach(b => { b.onclick = () => { BRANCH_PAGES.stock.state.tab = "shop"; openBranchAsAdmin(b.dataset.recvb, "stock"); }; });
   $$("[data-go]", box).forEach(b => { b.onclick = () => { const [id, pg] = b.dataset.go.split("|"); openBranchAsAdmin(id, pg); }; });
   $$("[data-tab]", box).forEach(b => { b.onclick = () => { st.tab = b.dataset.tab; st.sel = {}; re(); }; });
