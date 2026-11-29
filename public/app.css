@@ -841,3 +841,34 @@ body.pub-body .modal { max-width: 560px; }
 .ph-add svg { width: 18px; height: 18px; } .ph-add.sm { width: 56px; height: 56px; } .po-ph .ph-t { width: 56px; height: 56px; }
 .rcv-in select.input { padding: 0 8px; }
 @media (max-width: 560px) { .rcv-in { grid-template-columns: 1fr 1fr; } .rcv-in label:nth-child(3) { grid-column: 1 / -1; } }
+
+/* v3.6 หน่วยแพ็ค */
+.input[data-dv], select.input[data-dv] { background: #eef1f5 !important; color: #5b6578 !important; border-color: #dfe4ec !important; pointer-events: none; font-weight: 600; }
+.pk-add { display: inline-flex; align-items: center; gap: 4px; margin-top: 5px; padding: 3px 9px; border: 1px dashed #b8c2d1; border-radius: 99px; background: #fff; font: inherit; font-size: 12px; color: #1f6feb; cursor: pointer; }
+.pk-add svg { width: 13px; height: 13px; } .pk-add .muted { font-size: 11px; }
+.pk-chip { display: inline-flex; align-items: center; gap: 6px; margin-top: 5px; padding: 4px 10px; border-radius: 99px; background: #fff4e5; border: 1px solid #f5cf96; color: #8a4b00; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.pk-chip.ro { cursor: default; } .pk-ed { font-weight: 500; color: #1f6feb; text-decoration: underline; }
+.pk-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; } .pk-grid .pk-wide { grid-column: 1 / -1; }
+.pk-sum { margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: #f1f6ff; font-size: 14.5px; line-height: 1.6; } .pk-amt { color: #1f6feb; font-size: 16px; }
+.bt-row .pk-add, .bt-row .pk-chip { margin: 6px 0 2px; }
+/* v3.6 ราคาวัตถุดิบ */
+.pr-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -4px 0 14px; } .pr-filters .input { width: auto; }
+.pr-tg { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: #4a5567; cursor: pointer; }
+.pr-kpis { margin-bottom: 14px; }
+.pr-tbl tr.pr-row { cursor: pointer; } .pr-tbl tr.pr-row:hover td { background: #f6f9ff; } .pr-tbl td { vertical-align: middle; }
+.spark { width: 96px; height: 26px; display: block; }
+.chg { font-weight: 700; white-space: nowrap; } .chg.up { color: #c0262d; } .chg.down { color: #0f7a40; } .chg.flat { color: #6b7383; font-weight: 600; }
+.pr-stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; } .pr-stats > div { background: #f6f8fb; border-radius: 10px; padding: 8px 10px; }
+.pr-stats span { display: block; font-size: 11.5px; color: #6b7383; } .pr-stats b { font-size: 17px; } .pr-stats small { display: block; font-size: 11px; color: #8a94a6; }
+.pc-wrap { position: relative; } .pc { width: 100%; height: auto; display: block; touch-action: pan-y; }
+.pc-grid { stroke: #e9edf3; stroke-width: 1; } .pc-axis { stroke: #c9d1dd; stroke-width: 1; } .pc-hair { stroke: #8a94a6; stroke-width: 1; stroke-dasharray: 3 3; }
+.pc-yl, .pc-xl { font-size: 11px; fill: #6b7383; font-family: inherit; }
+.pc-tip { position: absolute; top: 4px; min-width: 140px; padding: 7px 10px; border-radius: 9px; background: #18212f; color: #fff; font-size: 12.5px; pointer-events: none; box-shadow: 0 4px 14px #0003; }
+.pc-tip b { display: block; margin-bottom: 3px; } .pc-tip i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+.pc-legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 13px; margin-bottom: 4px; } .pc-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
+@media (max-width: 600px) { .pr-stats { grid-template-columns: repeat(3, 1fr); } .pr-tbl th:nth-child(3), .pr-tbl td:nth-child(3), .pr-tbl th:nth-child(4), .pr-tbl td:nth-child(4) { display: none; } }
+.q-step.dv { background: #eef1f5; } .q-step.dv button { opacity: .35; } .q-item .pk-add, .q-item .pk-chip { margin: 6px 0 2px; }
+input[data-dv], select[data-dv] { background: #eef1f5 !important; color: #5b6578 !important; border-color: #dfe4ec !important; pointer-events: none; font-weight: 600; }
+.q-step.dv button { background: #e4e8ee !important; color: #9aa3b2 !important; }
+
+@media (max-width: 600px) { .pr-kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; } .pr-kpis .kpi { padding: 12px; } .pr-kpis .kpi .val { font-size: 20px; } .pr-tbl td { padding-left: 8px; padding-right: 8px; } }
