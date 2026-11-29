@@ -13,7 +13,7 @@ const crypto = require("crypto");
 const { Pool } = require("pg");
 
 const PORT = Number(process.env.PORT) || 3000;
-const BUILD_ID = "3.6.0";
+const BUILD_ID = "3.6.1";
 const INIT_ADMIN_USER = String(process.env.ADMIN_USER || "admin").trim();
 const INIT_ADMIN_PASS = String(process.env.ADMIN_PASS || "admin1234");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -3668,7 +3668,15 @@ function cleanPack(p) {
   if (!(n > 0)) throw bad("จำนวน" + unit + "ต้องมากกว่า 0");
   if (!(per > 0)) throw bad("ปริมาณต่อ" + unit + "ต้องมากกว่า 0");
   if (!(price >= 0)) throw bad("ราคาต่อหน่วยย่อยไม่ถูกต้อง");
-  return { unit, n, per, sub, price };
+  const f = r4(num(p.f, 0)); // 1 หน่วยย่อย = f หน่วยสต็อก (ใช้เมื่อพิมพ์หน่วยย่อยที่สต็อกไม่รู้จัก)
+  return f > 0 ? { unit, n, per, sub, price, f, fu: str(p.fu, 30) } : { unit, n, per, sub, price };
+}
+// ตัวคูณแปลงหน่วยย่อยของแพ็ค → หน่วยหลักของสินค้า: หน่วยที่สินค้ามีอยู่แล้ว ใช้ค่านั้น · หน่วยที่พิมพ์เอง ต้องบอก f
+function packUF(item, pack) {
+  const u = String(pack.sub || "").trim().toLowerCase();
+  if (!u || u === String(item.unit || "").toLowerCase() || parseUnits(item.units).some(y => y.n.toLowerCase() === u)) return unitFactor(item, pack.sub, true);
+  if (pack.f > 0) return { f: pack.f, unit: pack.sub };
+  throw bad("\"" + item.name + "\" นับสต็อกเป็น " + (item.unit || "-") + " — ระบุว่า 1 " + pack.sub + " = กี่ " + (item.unit || "หน่วย"));
 }
 function calcRecord(b, type) {
   const rawItems = Array.isArray(b.items) ? b.items.slice(0, 200) : [];
@@ -3764,7 +3772,7 @@ async function applyRecordStock(ctx, recId, rec) {
       const si = await pool.query("SELECT * FROM stock_items WHERE id=$1 AND branch_id=$2", [it.stockItemId, ctx.branch.id]);
       if (!si.rows[0]) continue;
       const amount = r2(it.amount * ratio);
-      const uf = unitFactor(si.rows[0], it.unit, false); // หน่วยในบรรทัดตรงกับหน่วยอื่นของสินค้า (เช่น ถุง) → แปลงเป็นหน่วยหลัก
+      const uf = it.pack ? packUF(si.rows[0], it.pack) : unitFactor(si.rows[0], it.unit, false); // หน่วยในบรรทัดตรงกับหน่วยอื่นของสินค้า (เช่น ถุง) → แปลงเป็นหน่วยหลัก
       const bq = r4(it.qty * uf.f);
       await pool.query(`INSERT INTO stock_moves (id,branch_id,item_id,move_date,kind,qty,unit_cost,amount,note,ref_record_id,created_by,created_at,in_unit,in_qty,in_price)
         VALUES ($1,$2,$3,$4,'in',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
@@ -3782,6 +3790,7 @@ async function saveRecord(ctx, existing) {
   if (!REC_TYPES.includes(type)) throw bad("ประเภทเอกสารไม่ถูกต้อง");
   const date = isDate(b.date) ? b.date : todayBkk();
   const c = calcRecord(b, type);
+  for (const it of c.items) if (it.pack && it.stockItemId) { const si = (await pool.query("SELECT * FROM stock_items WHERE id=$1 AND branch_id=$2", [it.stockItemId, ctx.branch.id])).rows[0]; if (si) packUF(si, it.pack); }
   const payment = str(b.paymentChannel, 120);
   const chRow = payment ? (await pool.query("SELECT is_credit FROM lists WHERE branch_id=$1 AND kind='payment_channel' AND name=$2", [ctx.branch.id, payment])).rows[0] : null;
   const isCredit = !!(chRow && chRow.is_credit);
@@ -4307,7 +4316,7 @@ async function createStockMoves(ctx, kind, date, note, rawLines, allowNegative) 
     if (!it) throw bad("ไม่พบสินค้า");
     const pack = kind === "in" ? cleanPack(l.pack) : null;
     if (pack) { l.qty = pack.n * pack.per; l.unit = pack.sub; l.unitCost = pack.price; }
-    const uf = unitFactor(it, l.unit, true);
+    const uf = pack ? packUF(it, pack) : unitFactor(it, l.unit, true);
     const qIn = num(l.qty, NaN);
     if (kind === "count") { if (!isFinite(qIn) || qIn < 0) throw bad("ยอดที่นับได้ต้องเป็น 0 ขึ้นไป (" + it.name + ")"); }
     else if (!isFinite(qIn) || qIn <= 0) throw bad("จำนวนต้องมากกว่า 0 (" + it.name + ")");
