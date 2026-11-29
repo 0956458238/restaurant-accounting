@@ -13,7 +13,7 @@ const crypto = require("crypto");
 const { Pool } = require("pg");
 
 const PORT = Number(process.env.PORT) || 3000;
-const BUILD_ID = "3.2.0";
+const BUILD_ID = "3.3.0";
 const INIT_ADMIN_USER = String(process.env.ADMIN_USER || "admin").trim();
 const INIT_ADMIN_PASS = String(process.env.ADMIN_PASS || "admin1234");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -297,6 +297,18 @@ async function initDb() {
       fulfil TEXT NOT NULL DEFAULT 'pickup', address TEXT, lat DOUBLE PRECISION, lng DOUBLE PRECISION, target_date TEXT, target_time TEXT, note TEXT,
       status TEXT NOT NULL DEFAULT 'open', tracking_url TEXT, created_at BIGINT, created_by TEXT, accepted_at BIGINT, accepted_by TEXT, shipping_at BIGINT, done_at BIGINT, done_by TEXT, cancel_reason TEXT);
     CREATE INDEX IF NOT EXISTS idx_pos_groups_branch ON pos_groups(branch_id, status);
+    ALTER TABLE pos_groups ADD COLUMN IF NOT EXISTS asap BOOLEAN NOT NULL DEFAULT FALSE;
+    CREATE TABLE IF NOT EXISTS pos_reviews (id TEXT PRIMARY KEY, branch_id TEXT NOT NULL, group_id TEXT, order_id TEXT, source TEXT, name TEXT, rating INT NOT NULL, comment TEXT, created_at BIGINT);
+    CREATE INDEX IF NOT EXISTS idx_pos_reviews_branch ON pos_reviews(branch_id, created_at);
+    CREATE TABLE IF NOT EXISTS line_outbox (id TEXT PRIMARY KEY, target TEXT NOT NULL, text TEXT, created_at BIGINT, sent_at BIGINT, fail_count INT, last_error TEXT);
+    CREATE INDEX IF NOT EXISTS idx_line_outbox ON line_outbox(sent_at, target);
+    CREATE TABLE IF NOT EXISTS line_targets (id TEXT PRIMARY KEY, type TEXT, name TEXT, added_at BIGINT);
+    ALTER TABLE stock_items ADD COLUMN IF NOT EXISTS no_alert BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE branches ADD COLUMN IF NOT EXISTS work_hours NUMERIC NOT NULL DEFAULT 9;
+    ALTER TABLE branches ADD COLUMN IF NOT EXISTS ot_min INT NOT NULL DEFAULT 30;
+    CREATE TABLE IF NOT EXISTS ot_requests (id TEXT PRIMARY KEY, branch_id TEXT NOT NULL, employee_id TEXT NOT NULL, emp_name TEXT, work_date TEXT, in_at BIGINT, out_at BIGINT, minutes INT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending', approved_minutes INT, decided_by TEXT, decided_at BIGINT, reason TEXT, payroll_run_id TEXT, created_at BIGINT);
+    CREATE INDEX IF NOT EXISTS idx_ot_branch ON ot_requests(branch_id, status, work_date);
   `);
   // v2.9: ธุรกิจ — ข้อมูลเดิมทั้งหมดย้ายเข้า "ธุรกิจหลัก" (ใช้ชื่อ/โลโก้บริษัทเดิม) ไม่มีข้อมูลหาย
   if (!Number((await pool.query("SELECT COUNT(*)::int AS c FROM businesses")).rows[0].c)) {
@@ -338,6 +350,7 @@ async function logActivity(ctx, action, detail, branchId, extra) {
       [uid(), now(), s ? s.actor : "-", s ? s.kind : "", branchId || (s && s.branch_id) || null, action, String(detail || "").slice(0, 1000),
         req ? clientIp(req) : null, req ? clientUa(req) : null, (s && s.user_id) || null, isFinite(x.lat) ? x.lat : null, isFinite(x.lng) ? x.lng : null]);
   } catch (e) { console.error("log:", e.message); }
+  lineQueue(action, detail, branchId || (ctx && ctx.session && ctx.session.branch_id));
 }
 
 /* ================= sessions ================= */
@@ -2328,8 +2341,16 @@ route("GET", B + "/pos/orders", async ctx => {
   const st = str(ctx.query.status, 20);
   const params = [ctx.branch.id, from, to]; let w = "branch_id=$1 AND order_date BETWEEN $2 AND $3";
   if (st) { params.push(st); w += " AND status=$" + params.length; }
-  const { rows } = await pool.query("SELECT " + POS_ORDER_COLS + " FROM pos_orders WHERE " + w + " ORDER BY created_at DESC LIMIT 2000", params);
-  return { orders: rows.map(r => posOrderOut(r, true)) };
+  let { rows } = await pool.query("SELECT " + POS_ORDER_COLS + " FROM pos_orders WHERE " + w + " ORDER BY created_at DESC LIMIT 2000", params);
+  const groups = {};
+  if (ctx.query.online) { // ออเดอร์สั่งกลุ่ม/นอกร้าน: แสดงตามวันที่รับ/ส่งของ + ที่รอยืนยันทั้งหมด
+    rows = rows.filter(r => r.source !== "group");
+    const gr = (await pool.query("SELECT " + POS_ORDER_COLS.split(", ").map(c => c.includes("(") ? c.replace(/\b(slip)\b/g, "o.slip") : "o." + c).join(", ") + ` FROM pos_orders o JOIN pos_groups g ON g.id=o.group_id
+      WHERE o.branch_id=$1 AND o.status NOT IN ('rejected') AND ((g.target_date BETWEEN $2 AND $3) OR o.status='pending') ORDER BY o.created_at`, [ctx.branch.id, from, to])).rows;
+    if (gr.length) (await pool.query("SELECT " + GROUP_COLS + " FROM pos_groups WHERE id IN (" + [...new Set(gr.map(r => r.group_id))].map((x, i) => "$" + (i + 1)).join(",") + ")", [...new Set(gr.map(r => r.group_id))])).rows.forEach(g => { groups[g.id] = groupOut(g, true); });
+    rows = rows.concat(gr);
+  }
+  return { orders: rows.map(r => posOrderOut(r, true)), groups };
 });
 route("GET", B + "/pos/orders/:id/slip", async (ctx, req, res) => {
   await needPos(ctx, false, "view");
@@ -2483,11 +2504,12 @@ function groupFields(b, c, forShop) {
   const fulfil = b.fulfil === "delivery" ? "delivery" : "pickup";
   if (fulfil === "delivery" && c.allowDelivery === false) throw bad("ร้านไม่เปิดให้จัดส่ง");
   if (fulfil === "pickup" && c.allowPickup === false) throw bad("ร้านไม่เปิดให้มารับเอง");
-  const date = str(b.date, 10); if (!isDate(date)) throw bad("กรุณาเลือกวันที่ต้องการรับของ");
-  const t = todayBkk(); if (date < t) throw bad("วันที่ต้องไม่ย้อนหลัง");
+  const t = todayBkk(), asap = b.when === "now";
+  const date = asap ? t : str(b.date, 10); if (!isDate(date)) throw bad("กรุณาเลือกวันที่ต้องการรับของ");
+  if (date < t) throw bad("วันที่ต้องไม่ย้อนหลัง");
   const max = c.maxDays == null ? 30 : Number(c.maxDays); const lim = new Date(Date.parse(t + "T00:00:00Z") + max * 86400000).toISOString().slice(0, 10);
   if (!forShop && date > lim) throw bad("สั่งล่วงหน้าได้ไม่เกิน " + max + " วัน");
-  const time = /^\d{2}:\d{2}$/.test(String(b.time || "")) ? b.time : "";
+  const time = asap ? "" : /^\d{2}:\d{2}$/.test(String(b.time || "")) ? b.time : "";
   const hostName = str(b.hostName, 80), hostPhone = str(b.hostPhone, 30).replace(/[^0-9+\- ]/g, "");
   if (!forShop && !hostName) throw bad("กรุณาใส่ชื่อผู้สั่ง");
   if (!forShop && hostPhone.replace(/\D/g, "").length < 9) throw bad("กรุณาใส่เบอร์โทรติดต่อให้ถูกต้อง");
@@ -2497,13 +2519,13 @@ function groupFields(b, c, forShop) {
   const address = str(b.address, 500);
   if (fulfil === "delivery" && !forShop && lat == null) throw bad("กรุณาปักหมุดตำแหน่งจัดส่งบนแผนที่");
   if (fulfil === "delivery" && !forShop && !b.acceptTerms) throw bad("กรุณากดยอมรับเงื่อนไขค่าจัดส่ง");
-  return { fulfil, date, time, hostName, hostPhone, lat, lng, address, note: str(b.note, 500), title: str(b.title, 120) };
+  return { fulfil, date, time, asap, hostName, hostPhone, lat, lng, address, note: str(b.note, 500), title: str(b.title, 120) };
 }
 async function groupCreate(bid, f, kind, by) {
   const id = uid(); let code;
   for (let i = 0; i < 5; i++) { code = crypto.randomBytes(8).toString("base64").replace(/[^A-Za-z0-9]/g, "").slice(0, 10); if (code.length === 10 && !(await pool.query("SELECT 1 FROM pos_groups WHERE code=$1", [code])).rows.length) break; }
-  await pool.query(`INSERT INTO pos_groups (id,branch_id,code,kind,title,host_name,host_phone,fulfil,address,lat,lng,target_date,target_time,note,status,created_at,created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'open',$15,$16)`,
-    [id, bid, code, kind, f.title, f.hostName, f.hostPhone, f.fulfil, f.address, f.lat, f.lng, f.date, f.time, f.note, now(), by]);
+  await pool.query(`INSERT INTO pos_groups (id,branch_id,code,kind,title,host_name,host_phone,fulfil,address,lat,lng,target_date,target_time,note,status,created_at,created_by,asap) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'open',$15,$16,$17)`,
+    [id, bid, code, kind, f.title, f.hostName, f.hostPhone, f.fulfil, f.address, f.lat, f.lng, f.date, f.time, f.note, now(), by, !!f.asap]);
   return { id, code };
 }
 route("POST", "/api/pub/shop/:key/group", async (ctx, req) => {
@@ -2514,11 +2536,11 @@ route("POST", "/api/pub/shop/:key/group", async (ctx, req) => {
   await logActivity(pubCtx(req, f.hostName), "pos_group_new", "ลูกค้าเปิดลิงก์สั่งกลุ่ม " + g.code + " · " + f.hostName + " · " + (f.fulfil === "delivery" ? "จัดส่ง" : "มารับเอง") + " " + f.date, b.id);
   return { ok: true, code: g.code };
 });
-const GROUP_COLS = "id, branch_id, code, kind, title, host_name, host_phone, fulfil, address, lat, lng, target_date, target_time, note, status, tracking_url, created_at, created_by, accepted_at, accepted_by, shipping_at, done_at, done_by, cancel_reason";
+const GROUP_COLS = "id, branch_id, code, kind, title, host_name, host_phone, fulfil, address, lat, lng, target_date, target_time, note, status, tracking_url, created_at, created_by, accepted_at, accepted_by, shipping_at, done_at, done_by, cancel_reason, asap";
 function groupOut(g, full) {
   const ph = String(g.host_phone || "").replace(/\D/g, ""), masked = ph.length >= 7 ? ph.slice(0, 3) + "-xxx-" + ph.slice(-4) : "";
   return { id: full ? g.id : undefined, code: g.code, kind: g.kind, title: g.title || "", hostName: g.host_name || "", hostPhone: full ? (g.host_phone || "") : undefined, hostPhoneMasked: masked, fulfil: g.fulfil, address: g.address || "",
-    lat: g.lat == null ? null : Number(g.lat), lng: g.lng == null ? null : Number(g.lng), date: g.target_date, time: g.target_time || "", note: g.note || "", status: g.status, trackingUrl: g.tracking_url || "",
+    lat: g.lat == null ? null : Number(g.lat), lng: g.lng == null ? null : Number(g.lng), date: g.target_date, time: g.target_time || "", asap: !!g.asap, note: g.note || "", status: g.status, trackingUrl: g.tracking_url || "",
     createdAt: Number(g.created_at), createdBy: full ? (g.created_by || "") : undefined, acceptedAt: Number(g.accepted_at) || null, shippingAt: Number(g.shipping_at) || null, doneAt: Number(g.done_at) || null, doneBy: g.done_by || "", cancelReason: g.cancel_reason || "" };
 }
 async function groupByCode(code) {
@@ -2566,6 +2588,34 @@ route("POST", "/api/pub/g/:code/received", async (ctx, req) => {
   await logActivity(pubCtx(req, name), "pos_group_done", "ลูกค้ากดได้รับสินค้าแล้ว ลิงก์ " + g.code, g.branch_id);
   return { ok: true };
 });
+// รีวิว (ไม่บังคับ) — หลังจบงานลิงก์กลุ่ม หรือหลังรับอาหารจากการสั่งเองในร้าน
+function reviewBody(b) {
+  const rating = Math.round(num(b.rating, 0)); if (!(rating >= 1 && rating <= 5)) throw bad("กรุณาให้คะแนน 1–5 ดาว");
+  return { rating, comment: str(b.comment, 1000), name: str(b.name, 80) };
+}
+const reviewOut = r => ({ id: r.id, rating: r.rating, comment: r.comment || "", name: r.name || "", source: r.source || "", groupId: r.group_id || "", createdAt: Number(r.created_at) });
+route("POST", "/api/pub/g/:code/review", async (ctx, req) => {
+  const g = await groupByCode(ctx.params.code); if (g.status !== "done") throw bad("รีวิวได้หลังจบงานแล้วครับ");
+  pubLimit(req, "review", 10); const r = reviewBody(ctx.body || {});
+  if (Number((await pool.query("SELECT COUNT(*)::int AS n FROM pos_reviews WHERE group_id=$1", [g.id])).rows[0].n) >= 50) throw bad("ลิงก์นี้รับรีวิวครบแล้วครับ");
+  await pool.query("INSERT INTO pos_reviews (id,branch_id,group_id,source,name,rating,comment,created_at) VALUES ($1,$2,$3,'group',$4,$5,$6,$7)", [uid(), g.branch_id, g.id, r.name, r.rating, r.comment, now()]);
+  return { ok: true };
+});
+route("POST", "/api/pub/shop/:key/review", async (ctx, req) => {
+  const { b } = await pubShopByKey(ctx.params.key), tok = String((ctx.body || {}).token || "").replace(/[^a-f0-9]/g, "");
+  const o = (await pool.query("SELECT id, status FROM pos_orders WHERE branch_id=$1 AND token=$2", [b.id, tok])).rows[0];
+  if (!o || !["prepared", "paid"].includes(o.status)) throw bad("รีวิวได้หลังร้านทำอาหารให้แล้วครับ");
+  if ((await pool.query("SELECT 1 FROM pos_reviews WHERE order_id=$1", [o.id])).rows.length) throw bad("ออเดอร์นี้รีวิวแล้วครับ ขอบคุณครับ");
+  pubLimit(req, "review", 10); const r = reviewBody(ctx.body || {});
+  await pool.query("INSERT INTO pos_reviews (id,branch_id,order_id,source,name,rating,comment,created_at) VALUES ($1,$2,$3,'self',$4,$5,$6,$7)", [uid(), b.id, o.id, r.name, r.rating, r.comment, now()]);
+  return { ok: true };
+});
+route("GET", B + "/pos/reviews", async ctx => {
+  await needPos(ctx, false, "view");
+  const rows = (await pool.query("SELECT * FROM pos_reviews WHERE branch_id=$1 ORDER BY created_at DESC LIMIT 500", [ctx.branch.id])).rows;
+  const avg = rows.length ? r2(rows.reduce((a, r) => a + r.rating, 0) / rows.length) : 0, dist = [1, 2, 3, 4, 5].map(k => rows.filter(r => r.rating === k).length);
+  return { reviews: rows.map(reviewOut), avg, count: rows.length, dist };
+});
 // ---------- ร้าน: จัดการลิงก์กลุ่ม ----------
 route("GET", B + "/pos/groups", async ctx => {
   await needPos(ctx, false, "view");
@@ -2586,7 +2636,8 @@ route("POST", B + "/pos/groups", async ctx => {
 async function groupFor(ctx) { const g = (await pool.query("SELECT " + GROUP_COLS + " FROM pos_groups WHERE id=$1 AND branch_id=$2", [ctx.params.id, ctx.branch.id])).rows[0]; if (!g) throw new HttpError(404, "ไม่พบลิงก์สั่ง"); return g; }
 route("GET", B + "/pos/groups/:id", async ctx => {
   await needPos(ctx, false, "view"); const g = await groupFor(ctx), rows = await groupOrders(g.id);
-  return { group: groupOut(g, true), sum: groupSum(rows), orders: rows.map(r => posOrderOut(r, true)) };
+  const reviews = (await pool.query("SELECT * FROM pos_reviews WHERE group_id=$1 ORDER BY created_at", [g.id])).rows.map(reviewOut);
+  return { group: groupOut(g, true), sum: groupSum(rows), orders: rows.map(r => posOrderOut(r, true)), reviews };
 });
 async function groupSyncDays(ctx, rows) { for (const d of [...new Set(rows.map(r => r.order_date))]) await posSyncIncome(ctx, ctx.branch.id, d); }
 route("PUT", B + "/pos/groups/:id", async ctx => {
@@ -2779,7 +2830,7 @@ route("GET", B + "/info", async ctx => {
   ctx.allowMustChange = true; await needBranch(ctx);
   const s = await getSettings(); const b = ctx.branch, ss = ctx.session;
   return { branch: { id: b.id, code: b.code, name: b.name, address: b.address, phone: b.phone, taxId: b.tax_id, color: b.color, logo: b.logo || "",
-      checkin: { enabled: !!b.checkin_enabled, lat: b.checkin_lat, lng: b.checkin_lng, radius: Number(b.checkin_radius) || 100, workStart: b.work_start || "09:00", lateGrace: Number(b.late_grace) || 0 } },
+      checkin: { enabled: !!b.checkin_enabled, lat: b.checkin_lat, lng: b.checkin_lng, radius: Number(b.checkin_radius) || 100, workStart: b.work_start || "09:00", lateGrace: Number(b.late_grace) || 0, workHours: Number(b.work_hours) || 9, otMin: b.ot_min == null ? 30 : Number(b.ot_min) } },
     company: companyOfBiz(await bizOfBranch(b.id)), posEnabled: !!b.pos_enabled,
     sso: { rate: num(s.sso_rate, 5), min: num(s.sso_min, 1650), max: num(s.sso_max, 17500) }, isAdmin: !!ss.isAdmin,
     me: { kind: ss.kind, name: ss.kind === "user" ? (ss.user_name || ss.user_username) : ss.isAdmin ? (ss.admin_name || ss.username) : "ผู้จัดการสาขา",
@@ -2794,8 +2845,9 @@ async function pendingCounts(bid, ap) {
   const out = { stock: 0, leave: 0, advance: 0 };
   if (ap.stock) out.stock = await q("SELECT COUNT(*)::int AS c FROM stock_moves WHERE branch_id=$1 AND status='pending'");
   if (ap.leave) out.leave = await q("SELECT COUNT(*)::int AS c FROM leaves WHERE branch_id=$1 AND status='pending'");
+  if (ap.leave) out.ot = await q("SELECT COUNT(*)::int AS c FROM ot_requests WHERE branch_id=$1 AND status='pending'");
   if (ap.advance) out.advance = await q("SELECT COUNT(*)::int AS c FROM advances WHERE branch_id=$1 AND status='pending'");
-  out.total = out.stock + out.leave + out.advance;
+  out.total = out.stock + out.leave + out.advance + (out.ot || 0);
   return out;
 }
 route("GET", B + "/approvals/count", async ctx => { await needBranch(ctx); const out = await pendingCounts(ctx.branch.id, ctx.perms.approve);
@@ -2977,7 +3029,7 @@ function branchOut(r) {
   return { id: r.id, code: r.code, name: r.name, address: r.address, phone: r.phone, taxId: r.tax_id, color: r.color, active: r.active, logo: r.logo || "", businessId: r.business_id || "", posEnabled: !!r.pos_enabled,
     createdAt: Number(r.created_at), lastLoginAt: Number(r.last_login_at) || null, passChangedAt: Number(r.pass_changed_at) || null,
     checkin: { enabled: !!r.checkin_enabled, lat: r.checkin_lat == null ? null : Number(r.checkin_lat), lng: r.checkin_lng == null ? null : Number(r.checkin_lng),
-      radius: Number(r.checkin_radius) || 100, workStart: r.work_start || "09:00", lateGrace: Number(r.late_grace) || 0 } };
+      radius: Number(r.checkin_radius) || 100, workStart: r.work_start || "09:00", lateGrace: Number(r.late_grace) || 0, workHours: Number(r.work_hours) || 9, otMin: r.ot_min == null ? 30 : Number(r.ot_min) } };
 }
 // ตั้งค่าเช็คอินของสาขา: พิกัดร้าน ระยะห่างสูงสุด เวลาเข้างาน นาทีผ่อนผัน
 route("PUT", "/api/admin/branches/:id/checkin", async ctx => {
@@ -2991,8 +3043,9 @@ route("PUT", "/api/admin/branches/:id/checkin", async ctx => {
   const radius = Math.round(num(b.radius, 100)); if (radius < 10 || radius > 50000) throw bad("ระยะห่างสูงสุดต้องอยู่ระหว่าง 10 - 50,000 เมตร");
   const ws = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(b.workStart || "")) ? b.workStart : "09:00";
   const grace = Math.max(0, Math.min(240, Math.round(num(b.lateGrace, 0))));
-  const { rows } = await pool.query("UPDATE branches SET checkin_enabled=$1, checkin_lat=$2, checkin_lng=$3, checkin_radius=$4, work_start=$5, late_grace=$6 WHERE id=$7 RETURNING name",
-    [enabled, lat, lng, radius, ws, grace, ctx.params.id]);
+  const wh = Math.max(1, Math.min(16, r2(num(b.workHours, 9)))), otm = Math.max(0, Math.min(240, Math.round(num(b.otMin, 30))));
+  const { rows } = await pool.query("UPDATE branches SET checkin_enabled=$1, checkin_lat=$2, checkin_lng=$3, checkin_radius=$4, work_start=$5, late_grace=$6, work_hours=$8, ot_min=$9 WHERE id=$7 RETURNING name",
+    [enabled, lat, lng, radius, ws, grace, ctx.params.id, wh, otm]);
   if (!rows[0]) throw new HttpError(404, "ไม่พบสาขา");
   await logActivity(ctx, "branch_checkin", "ตั้งค่าเช็คอินสาขา " + rows[0].name + ": " + (enabled ? "เปิด" : "ปิด") + " ระยะ " + radius + " ม. เข้างาน " + ws + " ผ่อนผัน " + grace + " นาที", ctx.params.id);
   return { ok: true };
@@ -3911,15 +3964,16 @@ function itemOut(r) {
   const qty = Number(r.qty), min = Number(r.min_qty), avg = Number(r.avg_cost);
   return { id: r.id, sku: r.sku || "", name: r.name, category: r.category || "", unit: r.unit || "", minQty: min, qty, avgCost: avg, value: r2(qty * avg),
     active: r.active, note: r.note || "", low: min > 0 && qty <= min, photoV: r.has_photo ? Number(r.updated_at) || 1 : 0, moveCount: r.move_count != null ? Number(r.move_count) : undefined, lastMove: r.last_move || "",
-    pending: Number(r.pending_count) || 0, units: parseUnits(r.units) };
+    pending: Number(r.pending_count) || 0, units: parseUnits(r.units), noAlert: !!r.no_alert };
 }
 route("GET", B + "/stock/items", async ctx => {
   await needBranch(ctx, ["stock", "expense", "invest"], "view");
-  const { rows } = await pool.query(`SELECT i.id, i.branch_id, i.sku, i.name, i.category, i.unit, i.min_qty, i.qty, i.avg_cost, i.active, i.note, i.created_at, i.updated_at, i.units, (i.photo IS NOT NULL AND i.photo<>'') AS has_photo,
+  const { rows } = await pool.query(`SELECT i.id, i.branch_id, i.sku, i.name, i.category, i.unit, i.min_qty, i.qty, i.avg_cost, i.active, i.note, i.created_at, i.updated_at, i.units, i.no_alert, (i.photo IS NOT NULL AND i.photo<>'') AS has_photo,
     (SELECT COUNT(*) FROM stock_moves m WHERE m.item_id=i.id)::int AS move_count,
     (SELECT COUNT(*) FROM stock_moves m WHERE m.item_id=i.id AND m.status='pending')::int AS pending_count,
     (SELECT MAX(move_date) FROM stock_moves m WHERE m.item_id=i.id) AS last_move FROM stock_items i WHERE i.branch_id=$1 ORDER BY i.active DESC, i.category, i.name`, [ctx.branch.id]);
-  return { items: rows.map(itemOut), canApprove: !!ctx.perms.approve.stock };
+  const showCost = stockBoss(ctx) || can(ctx, "expense", "view") || can(ctx, "invest", "view"); // พนักงานเบิกของไม่เห็นต้นทุน/ราคา
+  return { items: rows.map(itemOut).map(i => showCost ? i : { ...i, avgCost: 0, value: 0 }), canApprove: !!ctx.perms.approve.stock, showCost };
 });
 function stockItemFields(b) {
   const name = str(b.name, 150); if (!name) throw bad("กรุณาใส่ชื่อสินค้า");
@@ -4191,6 +4245,7 @@ route("DELETE", B + "/stock/moves/:id", async ctx => {
 
 /* ===== ใบขอซื้อ / ใบสั่งซื้อ (PO) — v2.8 ===== */
 const stockBoss = ctx => !!(ctx.perms.full || ctx.perms.approve.stock);
+const poForViewer = (p, ctx) => stockBoss(ctx) ? p : { ...p, total: 0, hidePrice: true, lines: p.lines.map(l => ({ ...l, price: null })) };
 function poOut(p) {
   let lines = []; try { lines = JSON.parse(p.lines_json || "[]"); } catch (e) {}
   return { id: p.id, poNo: p.po_no, date: p.po_date, status: p.status, note: p.note || "", lines, total: r2(lines.reduce((a, l) => a + (Number(l.qty) || 0) * (Number(l.price) || 0), 0)),
@@ -4235,7 +4290,7 @@ route("GET", B + "/shopping/po/:id", async ctx => {
   await needBranch(ctx, "stock", "view");
   const p = (await pool.query("SELECT * FROM purchase_orders WHERE id=$1 AND branch_id=$2", [ctx.params.id, ctx.branch.id])).rows[0];
   if (!p) throw new HttpError(404, "ไม่พบใบสั่งซื้อ");
-  return { po: poOut(p) };
+  return { po: poForViewer(poOut(p), ctx) };
 });
 route("POST", B + "/shopping/po/:id/approve", async ctx => {
   await needBranch(ctx, "stock", "view"); if (!stockBoss(ctx)) throw new HttpError(403, "ต้องเป็นผู้อนุมัติสต็อก");
@@ -4270,7 +4325,7 @@ async function closePoIfDone(poId) {
 /* ================= รายการที่จะซื้อ (Check List) — v2.7 ================= */
 function shopOut(r, ctx) {
   return { id: r.id, itemId: r.item_id || "", name: r.name, category: r.category || "", qty: r.qty == null ? null : Number(r.qty), unit: r.unit || "", note: r.note || "",
-    status: r.status, boughtQty: r.bought_qty == null ? null : Number(r.bought_qty), boughtUnit: r.bought_unit || "", boughtPrice: r.bought_price == null ? null : Number(r.bought_price),
+    status: r.status, boughtQty: r.bought_qty == null ? null : Number(r.bought_qty), boughtUnit: r.bought_unit || "", boughtPrice: r.bought_price == null || !stockBoss(ctx) ? null : Number(r.bought_price),
     moveId: r.move_id || "", pending: !!r.pending, poId: r.po_id || "", moveStatus: r.move_status || "", createdBy: r.created_by || "", createdAt: Number(r.created_at), boughtBy: r.bought_by || "", boughtAt: Number(r.bought_at) || null,
     canUndo: r.status === "bought" && (!!ctx.perms.approve.stock || (r.bought_by === ctx.session.actor && (r.move_status === "pending" || !r.move_id || bkkDateOf(Number(r.bought_at)) === todayBkk()))) };
 }
@@ -4282,8 +4337,9 @@ route("GET", B + "/shopping", async ctx => {
   // ของใกล้หมด (คงเหลือ ≤ จุดสั่งซื้อ) ที่ยังไม่อยู่ในลิสต์ → แสดงเป็นรายการอัตโนมัติ
   const low = (await pool.query(`SELECT id, name, category, unit, units, qty, min_qty, avg_cost FROM stock_items i WHERE branch_id=$1 AND active=TRUE AND min_qty>0 AND qty<=min_qty
     AND NOT EXISTS (SELECT 1 FROM shop_items s WHERE s.item_id=i.id AND s.status='open') ORDER BY category, name`, [ctx.branch.id])).rows;
-  const pos = (await pool.query("SELECT * FROM purchase_orders WHERE branch_id=$1 AND (status IN ('pending','approved') OR created_at>=$2) ORDER BY created_at DESC LIMIT 40", [ctx.branch.id, now() - 7 * 86400000])).rows.map(poOut);
-  return { pos, boss: stockBoss(ctx), items: rows.map(r => shopOut(r, ctx)), suggest: low.map(i => ({ itemId: i.id, name: i.name, category: i.category || "", unit: i.unit || "", qty: Number(i.qty), minQty: Number(i.min_qty), avgCost: Number(i.avg_cost), units: parseUnits(i.units) })),
+  const boss = stockBoss(ctx); // พนักงานไม่เห็นราคา
+  const pos = (await pool.query("SELECT * FROM purchase_orders WHERE branch_id=$1 AND (status IN ('pending','approved') OR created_at>=$2) ORDER BY created_at DESC LIMIT 40", [ctx.branch.id, now() - 7 * 86400000])).rows.map(poOut).map(p => poForViewer(p, ctx));
+  return { pos, boss: stockBoss(ctx), items: rows.map(r => shopOut(r, ctx)), suggest: low.map(i => ({ itemId: i.id, name: i.name, category: i.category || "", unit: i.unit || "", qty: Number(i.qty), minQty: Number(i.min_qty), avgCost: boss ? Number(i.avg_cost) : 0, units: parseUnits(i.units) })),
     canApprove: !!ctx.perms.approve.stock };
 });
 route("POST", B + "/shopping", async ctx => {
@@ -4510,7 +4566,7 @@ function payItemOut(r) {
     sso: Number(r.sso), tax: Number(r.tax), advance: Number(r.advance), absentDeduct: Number(r.absent_deduct), otherDeduct: Number(r.other_deduct),
     gross: Number(r.gross), totalDeduct: Number(r.total_deduct), net: Number(r.net), note: r.note || "", links: parseLinks(r.links_json) };
 }
-function parseLinks(j) { let x = {}; try { x = JSON.parse(j || "{}") || {}; } catch (e) {} return { leaveIds: Array.isArray(x.leaveIds) ? x.leaveIds : [], advanceIds: Array.isArray(x.advanceIds) ? x.advanceIds : [], attendanceDays: x.attendanceDays == null ? null : Number(x.attendanceDays) }; }
+function parseLinks(j) { let x = {}; try { x = JSON.parse(j || "{}") || {}; } catch (e) {} return { leaveIds: Array.isArray(x.leaveIds) ? x.leaveIds : [], advanceIds: Array.isArray(x.advanceIds) ? x.advanceIds : [], otIds: Array.isArray(x.otIds) ? x.otIds : [], attendanceDays: x.attendanceDays == null ? null : Number(x.attendanceDays) }; }
 const pgArr = ids => "{" + ids.map(i => '"' + String(i).replace(/["\\]/g, "") + '"').join(",") + "}";
 async function runOut(run, withItems) {
   const items = withItems ? (await pool.query("SELECT * FROM payroll_items WHERE run_id=$1 ORDER BY sort_order, id", [run.id])).rows.map(payItemOut) : null;
@@ -4629,6 +4685,8 @@ route("POST", B + "/payroll/runs/:id/pay", async ctx => {
   await pool.query("UPDATE payroll_runs SET status='paid', record_id=$1, payment_channel=$2, pay_date=$3, paid_at=$4, paid_by=$5 WHERE id=$6", [rec.id, ctx.body.paymentChannel, date, now(), ctx.session.actor, run.id]);
   if (leaveIds.length) await pool.query("UPDATE leaves SET payroll_run_id=$1 WHERE id = ANY($2::text[])", [run.id, pgArr(leaveIds)]);
   if (advIds.length) await pool.query("UPDATE advances SET payroll_run_id=$1 WHERE id = ANY($2::text[])", [run.id, pgArr(advIds)]);
+  const otIds = [...new Set(r.items.flatMap(i => (i.links && i.links.otIds) || []))];
+  if (otIds.length) await pool.query("UPDATE ot_requests SET payroll_run_id=$1 WHERE id = ANY($2::text[]) AND status='approved'", [run.id, pgArr(otIds)]);
   await logActivity(ctx, "payroll_pay", "จ่ายเงินเดือน " + label + " สุทธิ ฿" + r.net.toFixed(2) + " → เอกสาร " + rec.docNo, ctx.branch.id);
   return { ok: true, docNo: rec.docNo };
 });
@@ -4641,6 +4699,7 @@ route("POST", B + "/payroll/runs/:id/unpay", async ctx => {
   // ปลดการผูกรายการลา/เบิก ให้กลับไปหักได้ใหม่
   await pool.query("UPDATE leaves SET payroll_run_id=NULL WHERE payroll_run_id=$1", [run.id]);
   await pool.query("UPDATE advances SET payroll_run_id=NULL WHERE payroll_run_id=$1", [run.id]);
+  await pool.query("UPDATE ot_requests SET payroll_run_id=NULL WHERE payroll_run_id=$1", [run.id]);
   await logActivity(ctx, "payroll_unpay", "ยกเลิกการจ่ายเงินเดือนงวด " + run.period + " (ลบเอกสารรายจ่ายที่สร้างอัตโนมัติ)", ctx.branch.id);
   return { ok: true };
 });
@@ -4829,9 +4888,189 @@ route("GET", B + "/approvals", async ctx => {
     WHERE m.branch_id=$1 AND m.status='pending' ORDER BY m.move_date, m.created_at`, [bid])).rows.map(m => moveOut(m, ctx));
   if (ap.leave) out.leaves = (await pool.query("SELECT * FROM leaves WHERE branch_id=$1 AND status='pending' ORDER BY date_from, created_at", [bid])).rows.map(leaveOut);
   if (ap.advance) out.advances = (await pool.query("SELECT * FROM advances WHERE branch_id=$1 AND status='pending' ORDER BY req_date, created_at", [bid])).rows.map(advOut);
+  if (ap.leave) out.ots = (await pool.query("SELECT * FROM ot_requests WHERE branch_id=$1 AND status='pending' ORDER BY work_date, created_at", [bid])).rows.map(otOut);
   return out;
 });
 
+/* ================= แจ้งเตือน LINE (Messaging API) — v3.3 =================
+   ใช้ LINE Official Account + Messaging API (LINE Notify ปิดบริการแล้ว 31 มี.ค. 2025)
+   - ร้านใส่ Channel access token + Channel secret ในหน้า Admin
+   - เชิญบอทเข้ากลุ่ม LINE → webhook จับ groupId ให้อัตโนมัติ
+   - รวมการแจ้งเตือนเป็นข้อความเดียวทุก X นาที เพื่อประหยัดโควต้า (นับตามจำนวนคนในกลุ่ม) */
+const LINE_API = process.env.LINE_API_BASE || "https://api.line.me";
+const LINE_EVENTS = { online: "ออเดอร์ออนไลน์ / สั่งเอง", cancel: "ยกเลิก / คืนเงิน", approval: "คำขออนุมัติ", checkin: "ลงเวลาพนักงาน", stock: "สต็อกใกล้หมด (สรุปทุกเย็น)" };
+const LINE_DEFAULT = { token: "", secret: "", batchMin: 10, stockTime: "18:00", branches: {} };
+let lineCache = null;
+async function lineCfg() {
+  if (lineCache) return lineCache;
+  const r = (await pool.query("SELECT value FROM settings WHERE key='line_config'")).rows[0];
+  let c = {}; try { c = JSON.parse(r ? r.value : "{}") || {}; } catch (e) {}
+  lineCache = { ...LINE_DEFAULT, ...c, branches: c.branches || {} }; return lineCache;
+}
+async function lineSave(c) { lineCache = null; await setSetting("line_config", JSON.stringify(c)); }
+function lineEventOf(action, detail) {
+  if (["pos_self_order", "pos_group_order", "pos_group_new"].includes(action)) return "online";
+  if (["pos_cancel", "pos_refund", "pos_group_cancel"].includes(action)) return "cancel";
+  if (["checkin", "checkout"].includes(action)) return "checkin";
+  if (action === "ot_request" || /รออนุมัติ/.test(detail || "") || (action === "po_create" && /^ส่งขออนุมัติ/.test(detail || ""))) return "approval";
+  return null;
+}
+const LINE_ICON = { online: "🛵", cancel: "↩️", approval: "📝", checkin: "🕘", stock: "📦" };
+// เข้าคิวรอส่ง (เรียกจาก logActivity) — ไม่ทำให้งานหลักช้า/ล้ม
+async function lineQueue(action, detail, branchId) {
+  try {
+    const ev = lineEventOf(action, detail); if (!ev || !branchId) return;
+    const c = await lineCfg(); if (!c.token) return;
+    const bc = c.branches[branchId]; if (!bc || !bc.target || !(bc.events || {})[ev]) return;
+    const b = (await pool.query("SELECT name FROM branches WHERE id=$1", [branchId])).rows[0];
+    const t = new Date(now() + 7 * 3600000).toISOString().slice(11, 16);
+    await pool.query("INSERT INTO line_outbox (id,target,text,created_at) VALUES ($1,$2,$3,$4)", [uid(), bc.target, `${LINE_ICON[ev]} [${b ? b.name : ""}] ${t} ${detail}`.slice(0, 900), now()]);
+    if (!Number(c.batchMin)) setTimeout(() => lineFlush(true).catch(() => {}), 500);
+  } catch (e) { console.error("line queue:", e.message); }
+}
+async function linePush(token, to, texts) {
+  const msgs = []; let cur = "";
+  for (const t of texts) { if ((cur + "\n" + t).length > 4800) { msgs.push(cur); cur = t; } else cur = cur ? cur + "\n" + t : t; }
+  if (cur) msgs.push(cur);
+  for (let i = 0; i < msgs.length; i += 5) {
+    const r = await fetch(LINE_API + "/v2/bot/message/push", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+      body: JSON.stringify({ to, messages: msgs.slice(i, i + 5).map(text => ({ type: "text", text })) }) });
+    if (!r.ok) { const x = await r.text().catch(() => ""); throw new Error("LINE " + r.status + " " + x.slice(0, 200)); }
+  }
+}
+let lineFlushing = false;
+async function lineFlush(force) {
+  if (lineFlushing) return; lineFlushing = true;
+  try {
+    const c = await lineCfg(); if (!c.token) return;
+    const due = now() - Math.max(0, Number(c.batchMin) || 0) * 60000;
+    const tg = (await pool.query("SELECT target, MIN(created_at) AS first FROM line_outbox WHERE sent_at IS NULL AND (fail_count IS NULL OR fail_count<5) GROUP BY target")).rows;
+    for (const g of tg) {
+      if (!force && Number(g.first) > due) continue;
+      const rows = (await pool.query("SELECT id, text FROM line_outbox WHERE target=$1 AND sent_at IS NULL AND (fail_count IS NULL OR fail_count<5) ORDER BY created_at LIMIT 60", [g.target])).rows;
+      if (!rows.length) continue;
+      const head = rows.length > 1 ? [`🔔 แจ้งเตือน ${rows.length} รายการ`] : [];
+      try { await linePush(c.token, g.target, head.concat(rows.map(r => r.text))); await pool.query("UPDATE line_outbox SET sent_at=$1 WHERE id IN (" + rows.map((r, i) => "$" + (i + 2)).join(",") + ")", [now(), ...rows.map(r => r.id)]); }
+      catch (e) { console.error("line push:", e.message); await pool.query("UPDATE line_outbox SET fail_count=COALESCE(fail_count,0)+1, last_error=$1 WHERE id IN (" + rows.map((r, i) => "$" + (i + 2)).join(",") + ")", [e.message.slice(0, 300), ...rows.map(r => r.id)]); }
+    }
+    await pool.query("DELETE FROM line_outbox WHERE created_at < $1", [now() - 14 * 86400000]);
+  } finally { lineFlushing = false; }
+}
+// สรุปสต็อกใกล้หมด ส่งทุกเย็นตามเวลาที่ตั้ง จนกว่าจะเติม หรือกด "หยุดแจ้งเตือน/ยุติการเติม"
+async function lineStockDaily(force, onlyBid) {
+  const c = await lineCfg(); if (!c.token) return 0;
+  const day = todayBkk(); let sent = 0, changed = false;
+  if (!force && !Object.values(c.branches || {}).some(bc => bc.target && (bc.events || {}).stock && bc.stockSent !== day)) return 0;
+  await pool.query("UPDATE stock_items SET no_alert=FALSE WHERE no_alert=TRUE AND qty>min_qty"); // เติมแล้ว → กลับมาแจ้งเตือนได้ตามปกติครั้งหน้า
+  for (const [bid, bc] of Object.entries(c.branches || {})) {
+    if (onlyBid && bid !== onlyBid) continue;
+    if (!bc.target || !(bc.events || {}).stock) continue;
+    if (!force && bc.stockSent === day) continue;
+    const b = (await pool.query("SELECT name, active FROM branches WHERE id=$1", [bid])).rows[0]; if (!b || !b.active) continue;
+    const items = (await pool.query("SELECT name, unit, qty, min_qty FROM stock_items WHERE branch_id=$1 AND active=TRUE AND min_qty>0 AND qty<=min_qty AND COALESCE(no_alert,FALSE)=FALSE ORDER BY category, name LIMIT 80", [bid])).rows;
+    bc.stockSent = day; changed = true;
+    if (!items.length) continue;
+    const fq = x => String(Math.round(Number(x) * 100) / 100);
+    const text = `📦 [${b.name}] สต็อกใกล้หมด ${items.length} รายการ (${thDateShort(day)})\n` + items.map(i => `• ${i.name} เหลือ ${fq(i.qty)} ${i.unit || ""} (ขั้นต่ำ ${fq(i.min_qty)})`).join("\n") + `\n— แจ้งทุกเย็นจนกว่าจะเติม หรือกด "หยุดแจ้งเตือน" ที่สินค้าในระบบ`;
+    try { await linePush(c.token, bc.target, [text]); sent++; } catch (e) { console.error("line stock:", e.message); bc.stockSent = ""; }
+  }
+  if (changed) { const fresh = JSON.parse(JSON.stringify(await lineCfg())); Object.entries(c.branches || {}).forEach(([k, v]) => { if (fresh.branches[k]) fresh.branches[k].stockSent = v.stockSent; }); await lineSave(fresh); }
+  return sent;
+}
+const thDateShort = d => { const [y, m, dd] = d.split("-").map(Number); return dd + "/" + m + "/" + (y + 543 - 2500); };
+setInterval(async () => {
+  try {
+    await lineFlush(false);
+    const c = await lineCfg(); if (!c.token) return;
+    const hm = new Date(now() + 7 * 3600000).toISOString().slice(11, 16);
+    if (hm >= (c.stockTime || "18:00")) await lineStockDaily(false);
+  } catch (e) { console.error("line timer:", e.message); }
+}, 60000).unref();
+// webhook: บอทถูกเชิญเข้ากลุ่ม / มีข้อความในกลุ่ม → จำ groupId ไว้ให้เลือกในหน้า Admin
+route("POST", "/api/line/webhook", async (ctx, req) => {
+  const c = await lineCfg();
+  if (c.secret) {
+    const sig = String(req.headers["x-line-signature"] || ""), mac = crypto.createHmac("sha256", c.secret).update(Buffer.from(ctx.raw || "", "utf8")).digest("base64");
+    if (!sig || sig.length !== mac.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(mac))) throw new HttpError(401, "bad signature");
+  }
+  for (const ev of (ctx.body && ctx.body.events) || []) {
+    const s = ev.source || {}, id = s.groupId || s.roomId || s.userId, type = s.groupId ? "group" : s.roomId ? "room" : "user";
+    if (!id || ev.type === "leave") { if (id) await pool.query("DELETE FROM line_targets WHERE id=$1", [id]); continue; }
+    let name = "";
+    if (c.token) { try { const url = type === "group" ? LINE_API + "/v2/bot/group/" + id + "/summary" : type === "user" ? LINE_API + "/v2/bot/profile/" + id : "";
+      if (url) { const r = await fetch(url, { headers: { Authorization: "Bearer " + c.token } }); if (r.ok) { const j = await r.json(); name = j.groupName || j.displayName || ""; } } } catch (e) {} }
+    await pool.query("INSERT INTO line_targets (id,type,name,added_at) VALUES ($1,$2,$3,$4) ON CONFLICT (id) DO UPDATE SET name=COALESCE(NULLIF(EXCLUDED.name,''), line_targets.name), added_at=EXCLUDED.added_at", [id, type, name, now()]);
+    if (ev.type === "join" && ev.replyToken && c.token) { // ตอบกลับฟรี (ไม่นับโควต้า)
+      fetch(LINE_API + "/v2/bot/message/reply", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + c.token },
+        body: JSON.stringify({ replyToken: ev.replyToken, messages: [{ type: "text", text: "สวัสดีครับ 🙏 เชื่อมต่อกลุ่มนี้กับระบบบัญชีร้านแล้ว\nไปที่ Admin → แจ้งเตือน LINE แล้วเลือกกลุ่มนี้ให้สาขาที่ต้องการได้เลยครับ" }] }) }).catch(() => {});
+    }
+  }
+  return { ok: true };
+});
+route("GET", "/api/admin/line", async ctx => {
+  needAdmin(ctx); const c = await lineCfg();
+  const targets = (await pool.query("SELECT * FROM line_targets ORDER BY added_at DESC")).rows.map(t => ({ id: t.id, type: t.type, name: t.name || "", addedAt: Number(t.added_at) }));
+  const branches = (await pool.query("SELECT id, name, business_id FROM branches WHERE active=TRUE ORDER BY sort_order, created_at")).rows.map(b => ({ id: b.id, name: b.name, businessId: b.business_id }));
+  const q = (await pool.query("SELECT COUNT(*) FILTER (WHERE sent_at IS NULL AND COALESCE(fail_count,0)<5)::int AS pending, COUNT(*) FILTER (WHERE COALESCE(fail_count,0)>=5 AND sent_at IS NULL)::int AS failed, MAX(last_error) FILTER (WHERE sent_at IS NULL) AS err FROM line_outbox")).rows[0];
+  let quota = null;
+  if (c.token) { try { const [a, b2] = await Promise.all([fetch(LINE_API + "/v2/bot/message/quota", { headers: { Authorization: "Bearer " + c.token } }), fetch(LINE_API + "/v2/bot/message/quota/consumption", { headers: { Authorization: "Bearer " + c.token } })]);
+    if (a.ok && b2.ok) { const x = await a.json(), y = await b2.json(); quota = { limit: x.type === "limited" ? x.value : null, used: y.totalUsage }; } else quota = { error: "token ไม่ถูกต้อง หรือหมดอายุ (" + a.status + ")" }; } catch (e) { quota = { error: "ติดต่อ LINE ไม่ได้" }; } }
+  return { hasToken: !!c.token, tokenTail: c.token ? c.token.slice(-6) : "", hasSecret: !!c.secret, batchMin: Number(c.batchMin) || 0, stockTime: c.stockTime || "18:00", branches: c.branches, events: LINE_EVENTS, targets, branchList: branches, outbox: { pending: q.pending, failed: q.failed, error: q.err || "" }, quota, webhook: "/api/line/webhook" };
+});
+route("PUT", "/api/admin/line", async ctx => {
+  needAdmin(ctx); const b = ctx.body || {}, c = { ...(await lineCfg()) };
+  if (b.token !== undefined && b.token !== "") c.token = str(b.token, 400).trim();
+  if (b.clearToken) { c.token = ""; c.secret = ""; }
+  if (b.secret !== undefined && b.secret !== "") c.secret = str(b.secret, 100).trim();
+  if (b.batchMin !== undefined) c.batchMin = Math.max(0, Math.min(120, Math.floor(num(b.batchMin, 10))));
+  if (b.stockTime !== undefined && /^\d{2}:\d{2}$/.test(b.stockTime)) c.stockTime = b.stockTime;
+  if (b.branches && typeof b.branches === "object") {
+    const nb = {};
+    for (const [bid, v] of Object.entries(b.branches)) { if (!v || typeof v !== "object") continue; const ev = {}; Object.keys(LINE_EVENTS).forEach(k => { ev[k] = !!(v.events || {})[k]; });
+      nb[str(bid, 100)] = { target: str(v.target, 100), events: ev, stockSent: (c.branches[bid] || {}).stockSent || "" }; }
+    c.branches = nb;
+  }
+  await lineSave(c); await logActivity(ctx, "line_config", "ตั้งค่าแจ้งเตือน LINE");
+  return { ok: true };
+});
+route("POST", "/api/admin/line/test", async ctx => {
+  needAdmin(ctx); const c = await lineCfg(), to = str((ctx.body || {}).target, 100);
+  if (!c.token) throw bad("ยังไม่ได้ใส่ Channel access token"); if (!to) throw bad("กรุณาเลือกกลุ่ม");
+  try { await linePush(c.token, to, ["✅ ทดสอบแจ้งเตือนจากระบบบัญชีร้าน — เชื่อมต่อสำเร็จครับ"]); } catch (e) { throw bad("ส่งไม่สำเร็จ: " + e.message); }
+  return { ok: true };
+});
+route("POST", "/api/admin/line/stock-now", async ctx => { needAdmin(ctx); const n = await lineStockDaily(true, str((ctx.body || {}).branchId, 100) || null); return { ok: true, sent: n }; });
+route("DELETE", "/api/admin/line/targets/:id", async ctx => { needAdmin(ctx); await pool.query("DELETE FROM line_targets WHERE id=$1", [ctx.params.id]); return { ok: true }; });
+route("POST", "/api/admin/line/retry", async ctx => { needAdmin(ctx); await pool.query("UPDATE line_outbox SET fail_count=0 WHERE sent_at IS NULL"); await lineFlush(true); return { ok: true }; });
+// หยุด/เปิด แจ้งเตือนสต็อกใกล้หมดรายสินค้า (ยุติการเติม)
+route("PUT", B + "/stock/items/:id/alert", async ctx => {
+  await needBranch(ctx, "stock", "edit");
+  const it = (await pool.query("SELECT id, name FROM stock_items WHERE id=$1 AND branch_id=$2", [ctx.params.id, ctx.branch.id])).rows[0]; if (!it) throw new HttpError(404, "ไม่พบสินค้า");
+  const off = !!(ctx.body || {}).off; await pool.query("UPDATE stock_items SET no_alert=$1 WHERE id=$2", [off, it.id]);
+  await logActivity(ctx, "stock_item_edit", (off ? "หยุดแจ้งเตือนสต็อกใกล้หมด (ยุติการเติม): " : "เปิดแจ้งเตือนสต็อกใกล้หมด: ") + it.name, ctx.branch.id);
+  return { ok: true };
+});
+/* ---------- คำขอ OT (สร้างอัตโนมัติตอนลงเวลาออกเกินเวลางาน) — ผู้อนุมัติ = ผู้มีสิทธิ์อนุมัติการลา (เจ้าของ/ผู้จัดการ) ---------- */
+const otOut = r => ({ id: r.id, employeeId: r.employee_id, empName: r.emp_name || "", date: r.work_date, inAt: Number(r.in_at) || null, outAt: Number(r.out_at) || null, minutes: Number(r.minutes),
+  approvedMinutes: r.approved_minutes == null ? null : Number(r.approved_minutes), status: r.status, decidedBy: r.decided_by || "", decidedAt: Number(r.decided_at) || null, reason: r.reason || "", inPayroll: !!r.payroll_run_id });
+route("GET", B + "/ot", async ctx => {
+  await needBranch(ctx, "leave", "view");
+  const { from, to } = rangeOf(ctx.query), params = [ctx.branch.id, from, to]; let w = "branch_id=$1 AND work_date BETWEEN $2 AND $3";
+  if (["pending", "approved", "rejected"].includes(ctx.query.status)) { params.push(ctx.query.status); w += " AND status=$" + params.length; }
+  const rows = (await pool.query("SELECT * FROM ot_requests WHERE " + w + " ORDER BY work_date DESC, created_at DESC LIMIT 1000", params)).rows;
+  return { from, to, ots: rows.map(otOut), canApprove: !!ctx.perms.approve.leave };
+});
+route("POST", B + "/ot/:id/approve", async ctx => {
+  await needBranch(ctx); needApprove(ctx, "leave");
+  const o = (await pool.query("SELECT * FROM ot_requests WHERE id=$1 AND branch_id=$2", [ctx.params.id, ctx.branch.id])).rows[0]; if (!o) throw new HttpError(404, "ไม่พบคำขอ OT");
+  if (o.status !== "pending") throw bad("คำขอนี้ถูกพิจารณาแล้ว");
+  const ok = (ctx.body || {}).approve !== false, reason = str((ctx.body || {}).reason, 300);
+  if (!ok && !reason) throw bad("กรุณาใส่เหตุผลที่ไม่อนุมัติ");
+  const mins = ok && ctx.body.minutes !== undefined && ctx.body.minutes !== "" ? Math.max(1, Math.min(Number(o.minutes) + 600, Math.round(num(ctx.body.minutes, o.minutes)))) : Number(o.minutes);
+  await pool.query("UPDATE ot_requests SET status=$1, approved_minutes=$2, decided_by=$3, decided_at=$4, reason=$5 WHERE id=$6", [ok ? "approved" : "rejected", ok ? mins : null, ctx.session.actor, now(), ok ? null : reason, o.id]);
+  await logActivity(ctx, ok ? "ot_approve" : "ot_reject", (ok ? "อนุมัติ OT " : "ไม่อนุมัติ OT ") + o.emp_name + " " + o.work_date + " " + durTxt(ok ? mins : o.minutes) + (ok ? "" : " · " + reason), ctx.branch.id);
+  return { ok: true };
+});
 /* ================= ลงเวลา / เช็คอิน GPS ================= */
 function haversine(lat1, lng1, lat2, lng2) {
   const R = 6371000, rad = x => x * Math.PI / 180;
@@ -4842,6 +5081,14 @@ function haversine(lat1, lng1, lat2, lng2) {
 const bkkMinutes = ms => { const d = new Date(ms + 7 * 3600000); return d.getUTCHours() * 60 + d.getUTCMinutes(); };
 const hmToMin = hm => { const [h, m] = String(hm || "09:00").split(":").map(Number); return (h || 0) * 60 + (m || 0); };
 const bkkDateOf = ms => new Date(ms + 7 * 3600000).toISOString().slice(0, 10);
+const minToHm = m => { m = ((Math.round(m) % 1440) + 1440) % 1440; return String(Math.floor(m / 60)).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0"); };
+const durTxt = m => { m = Math.round(m); const h = Math.floor(m / 60), mm = m % 60; return (h ? h + " ชม. " : "") + (mm || !h ? mm + " นาที" : "").trim(); };
+// สถิติมาสาย: เดือนนี้ / ปีนี้
+async function lateStats(empId, day) {
+  const r = (await pool.query(`SELECT COUNT(*) FILTER (WHERE work_date LIKE $2)::int AS mc, COALESCE(SUM(late_min) FILTER (WHERE work_date LIKE $2),0)::int AS mm,
+    COUNT(*)::int AS yc, COALESCE(SUM(late_min),0)::int AS ym FROM attendance WHERE employee_id=$1 AND kind='in' AND late_min>0 AND work_date LIKE $3`, [empId, day.slice(0, 7) + "%", day.slice(0, 4) + "%"])).rows[0];
+  return { monthCount: r.mc, monthMin: r.mm, yearCount: r.yc, yearMin: r.ym };
+}
 function lateOf(branch, ms) { const diff = bkkMinutes(ms) - hmToMin(branch.work_start); return diff > (Number(branch.late_grace) || 0) ? diff : 0; }
 function attOut(r) {
   return { id: r.id, employeeId: r.employee_id, empName: r.emp_name || "", date: r.work_date, kind: r.kind, at: Number(r.at), lat: r.lat == null ? null : Number(r.lat), lng: r.lng == null ? null : Number(r.lng),
@@ -4856,14 +5103,16 @@ route("GET", "/api/checkin/:bid", async ctx => {
   const emps = b.checkin_enabled ? (await pool.query("SELECT id, name, nickname, pin_hash FROM employees WHERE branch_id=$1 AND active=TRUE ORDER BY code, name", [b.id])).rows : [];
   return { branch: { id: b.id, name: b.name, color: b.color, code: b.code, logo: b.logo || "" }, company: (z => ({ name: z.name, logo: z.logo || "" }))(await bizOfBranch(b.id)), enabled: !!b.checkin_enabled,
     radius: Number(b.checkin_radius) || 100, workStart: b.work_start || "09:00", lateGrace: Number(b.late_grace) || 0,
-    employees: emps.map(e => ({ id: e.id, name: e.name, nickname: e.nickname || "", hasPin: !!e.pin_hash })) };
+    workHours: Number(b.work_hours) || 9, workEnd: minToHm(hmToMin(b.work_start || "09:00") + Math.round((Number(b.work_hours) || 9) * 60)),
+    employees: await (async () => { const st = {}; if (emps.length) (await pool.query("SELECT DISTINCT ON (employee_id) employee_id, kind, at FROM attendance WHERE branch_id=$1 AND work_date=$2 ORDER BY employee_id, at DESC", [b.id, bkkDateOf(now())])).rows.forEach(r => { st[r.employee_id] = r; });
+      return emps.map(e => ({ id: e.id, name: e.name, nickname: e.nickname || "", hasPin: !!e.pin_hash, state: st[e.id] ? st[e.id].kind : "", lastAt: st[e.id] ? Number(st[e.id].at) : null })); })() };
 });
 route("POST", "/api/checkin/:bid", async (ctx, req) => {
   const b = (await pool.query("SELECT * FROM branches WHERE id=$1 AND active=TRUE", [ctx.params.bid])).rows[0];
   if (!b) throw new HttpError(404, "ไม่พบสาขา");
   if (!b.checkin_enabled) throw bad("สาขานี้ยังไม่เปิดระบบเช็คอิน");
   const body = ctx.body || {};
-  const action = ["in", "out", "status"].includes(body.action) ? body.action : "status";
+  let action = ["in", "out", "status", "auto"].includes(body.action) ? body.action : "status";
   const e = (await pool.query("SELECT * FROM employees WHERE id=$1 AND branch_id=$2 AND active=TRUE", [str(body.employeeId, 100), b.id])).rows[0];
   if (!e) throw bad("กรุณาเลือกชื่อของคุณ");
   const key = rateKey(req, "pin:" + e.id); checkRate(key);
@@ -4876,7 +5125,7 @@ route("POST", "/api/checkin/:bid", async (ctx, req) => {
   loginFails.delete(key);
   const t = now(), day = bkkDateOf(t);
   const todays = async () => (await pool.query("SELECT * FROM attendance WHERE employee_id=$1 AND work_date=$2 ORDER BY at", [e.id, day])).rows.map(attOut);
-  if (action === "status") return { ok: true, employee: { id: e.id, name: e.name }, today: await todays(), date: day };
+  if (action === "status") return { ok: true, employee: { id: e.id, name: e.name }, today: await todays(), date: day, late: await lateStats(e.id, day) };
   const lat = Number(body.lat), lng = Number(body.lng), acc = Number(body.accuracy);
   if (!isFinite(lat) || !isFinite(lng)) throw bad("อ่านตำแหน่ง GPS ไม่ได้ — กรุณาเปิด Location และอนุญาตให้เบราว์เซอร์ใช้ตำแหน่ง");
   if (b.checkin_lat == null || b.checkin_lng == null) throw bad("ยังไม่ได้ตั้งพิกัดร้าน — แจ้งผู้ดูแลระบบ");
@@ -4888,14 +5137,28 @@ route("POST", "/api/checkin/:bid", async (ctx, req) => {
   }
   const today = await todays();
   const last = today[today.length - 1];
+  if (action === "auto") action = last && last.kind === "in" ? "out" : "in";
   if (action === "in" && last && last.kind === "in") throw bad("เช็คอินไปแล้วเมื่อ " + new Date(last.at + 7 * 3600000).toISOString().slice(11, 16) + " น. — กดเช็คเอาท์เมื่อเลิกงาน");
   if (action === "out" && (!last || last.kind !== "in")) throw bad("ยังไม่ได้เช็คอินวันนี้");
   const lateMin = action === "in" && !today.some(x => x.kind === "in") ? lateOf(b, t) : 0;
   await pool.query(`INSERT INTO attendance (id,branch_id,employee_id,emp_name,work_date,kind,at,lat,lng,accuracy,distance,late_min,manual,ip,ua,created_by,created_at)
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,FALSE,$13,$14,$15,$7)`,
     [uid(), b.id, e.id, e.name, day, action, t, lat, lng, isFinite(acc) ? acc : null, dist, lateMin, clientIp(req), clientUa(req), "เช็คอินด้วยตัวเอง"]);
-  await logActivity(logCtx, action === "in" ? "checkin" : "checkout", (action === "in" ? "เช็คอินเข้างาน" : "เช็คเอาท์ออกงาน") + " ห่างร้าน " + Math.round(dist) + " ม." + (lateMin ? " · สาย " + lateMin + " นาที" : ""), b.id, { lat, lng });
-  return { ok: true, action, at: t, distance: Math.round(dist), lateMin, employee: { id: e.id, name: e.name }, today: await todays(), date: day };
+  let late = null, work = null;
+  if (action === "in") { if (lateMin) late = await lateStats(e.id, day); }
+  else { // ลงเวลาออก: คิดชั่วโมงทำงาน + OT
+    const inAt = last.at, worked = (t - inAt) / 60000, hours = Number(b.work_hours) || 9, endMin = hmToMin(b.work_start) + Math.round(hours * 60);
+    const afterEnd = bkkDateOf(inAt) === day ? bkkMinutes(t) - endMin : worked;
+    const ot = Math.max(0, Math.floor(Math.min(worked - hours * 60, afterEnd)));
+    work = { inAt, workedMin: Math.round(worked), hours, otMin: ot, otRequested: false, otMinRule: Number(b.ot_min) || 0 };
+    if (ot > 0 && ot >= (Number(b.ot_min) || 0)) {
+      await pool.query("INSERT INTO ot_requests (id,branch_id,employee_id,emp_name,work_date,in_at,out_at,minutes,status,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9)", [uid(), b.id, e.id, e.name, bkkDateOf(inAt), inAt, t, ot, now()]);
+      work.otRequested = true;
+    }
+  }
+  await logActivity(logCtx, action === "in" ? "checkin" : "checkout", (action === "in" ? "ลงเวลาเข้างาน" : "ลงเวลาออกงาน") + " " + e.name + " ห่างร้าน " + Math.round(dist) + " ม." + (lateMin ? " · สาย " + lateMin + " นาที (เดือนนี้ครั้งที่ " + late.monthCount + ")" : "") + (work ? " · ทำงาน " + durTxt(work.workedMin) : ""), b.id, { lat, lng });
+  if (work && work.otRequested) await logActivity(logCtx, "ot_request", "ขออนุมัติ OT " + e.name + " " + durTxt(work.otMin) + " (" + day + ") (รออนุมัติ)", b.id);
+  return { ok: true, action, at: t, distance: Math.round(dist), lateMin, late, work, employee: { id: e.id, name: e.name }, today: await todays(), date: day };
 });
 route("GET", B + "/attendance", async ctx => {
   await needBranch(ctx, "attendance", "view");
@@ -5239,6 +5502,7 @@ route("POST", B + "/payroll/runs/:id/autofill", async ctx => {
     const lv = (await pool.query("SELECT * FROM leaves WHERE branch_id=$1 AND employee_id=$2 AND status='approved' AND payroll_run_id IS NULL AND date_from BETWEEN $3 AND $4", [ctx.branch.id, row.employee_id, from, to])).rows;
     const ad = (await pool.query("SELECT * FROM advances WHERE branch_id=$1 AND employee_id=$2 AND status='approved' AND payroll_run_id IS NULL AND deduct_period<=$3", [ctx.branch.id, row.employee_id, run.period])).rows;
     const att = Number((await pool.query("SELECT COUNT(DISTINCT work_date)::int AS c FROM attendance WHERE branch_id=$1 AND employee_id=$2 AND kind='in' AND work_date BETWEEN $3 AND $4", [ctx.branch.id, row.employee_id, from, to])).rows[0].c) || 0;
+    const ots = (await pool.query("SELECT id, COALESCE(approved_minutes, minutes) AS m FROM ot_requests WHERE branch_id=$1 AND employee_id=$2 AND status='approved' AND payroll_run_id IS NULL AND work_date BETWEEN $3 AND $4", [ctx.branch.id, row.employee_id, from, to])).rows;
     const p = { payType: row.pay_type, rate: Number(row.rate), workDays: Number(row.work_days), otHours: Number(row.ot_hours), otRate: Number(row.ot_rate), allowance: Number(row.allowance),
       bonus: Number(row.bonus), otherIncome: Number(row.other_income), tax: Number(row.tax), advance: Number(row.advance), absentDeduct: Number(row.absent_deduct), otherDeduct: Number(row.other_deduct),
       note: row.note || "", ssoEnabled: emp.sso !== false };
@@ -5250,11 +5514,12 @@ route("POST", B + "/payroll/runs/:id/autofill", async ctx => {
     // พนักงานรายวันที่ใช้วันทำงานจากเช็คอิน: วันขาด/ลาไม่รับค่าจ้างไม่ถูกนับเป็นวันทำงานอยู่แล้ว จึงไม่หักซ้ำ
     p.absentDeduct = r2(lv.reduce((a, l) => a + (useAtt && NO_WORK_KINDS.includes(l.kind) ? 0 : Number(l.deduct)), 0));
     p.advance = r2(ad.reduce((a, x) => a + Number(x.amount), 0));
+    if (ots.length) { p.otHours = r2(ots.reduce((a, x) => a + Number(x.m), 0) / 60); summary.ot = (summary.ot || 0) + ots.length; }
     summary.leaves += lv.length; summary.advances += ad.length;
     const c = calcPayItem(p, st, run.period);
-    const links = { leaveIds: lv.map(l => l.id), advanceIds: ad.map(x => x.id), attendanceDays: useAtt ? att : null };
-    await pool.query(`UPDATE payroll_items SET work_days=$1,base=$2,sso=$3,advance=$4,absent_deduct=$5,gross=$6,total_deduct=$7,net=$8,links_json=$9 WHERE id=$10`,
-      [c.workDays, c.base, c.sso, c.advance, c.absentDeduct, c.gross, c.totalDeduct, c.net, JSON.stringify(links), row.id]);
+    const links = { leaveIds: lv.map(l => l.id), advanceIds: ad.map(x => x.id), otIds: ots.map(x => x.id), attendanceDays: useAtt ? att : null };
+    await pool.query(`UPDATE payroll_items SET work_days=$1,base=$2,sso=$3,advance=$4,absent_deduct=$5,gross=$6,total_deduct=$7,net=$8,links_json=$9,ot_hours=$11,ot_amount=$12 WHERE id=$10`,
+      [c.workDays, c.base, c.sso, c.advance, c.absentDeduct, c.gross, c.totalDeduct, c.net, JSON.stringify(links), row.id, c.otHours, c.otAmount]);
   }
   await logActivity(ctx, "payroll_autofill", "ดึงข้อมูลอัตโนมัติเข้างวด " + run.period + ": วันทำงานจากเช็คอิน " + summary.attendance + " คน, รายการลา " + summary.leaves + ", เงินเบิก " + summary.advances, ctx.branch.id);
   return { run: await runOut(await getRun(ctx), true), summary };
@@ -5326,13 +5591,13 @@ const server = http.createServer(async (req, res) => {
   }
   if (!match) return sendJson(req, res, 404, { error: "ไม่พบ API" });
   try {
-    let body = {};
+    let body = {}, rawBody = "";
     if (req.method === "POST" || req.method === "PUT" || req.method === "DELETE") {
-      const raw = await readBody(req, 15 * 1024 * 1024);
+      const raw = await readBody(req, 15 * 1024 * 1024); rawBody = raw || "";
       if (raw) { try { body = JSON.parse(raw); } catch (e) { throw bad("รูปแบบข้อมูลไม่ถูกต้อง"); } }
       if (!body || typeof body !== "object") body = {};
     }
-    const ctx = { params: match.params, query: Object.fromEntries(urlObj.searchParams), body, session: await loadSession(req, urlObj), req };
+    const ctx = { params: match.params, query: Object.fromEntries(urlObj.searchParams), body, raw: rawBody, session: await loadSession(req, urlObj), req };
     ctxRef = ctx;
     const out = await match.r.handler(ctx, req, res);
     if (out === undefined) return; // handler ส่งเอง (ไฟล์แนบ)
