@@ -909,7 +909,7 @@ async function openDoc(type, id, onSaved, prefill) {
       const r = await openStockPicker(d.items[i]); if (!r) return;
       const it = d.items[i]; it.stockItemId = r.id;
       if (!it.name) { it.name = r.name; $("[data-f=name]", tr).value = r.name; }
-      if (it.pack) { if (!unitsOf(r).some(u => u.n === it.pack.sub)) { toast(`หน่วยย่อยของแพ็ค (${it.pack.sub}) ไม่ตรงกับหน่วยของสินค้า (${r.unit}) — แก้หน่วยแพ็คอีกครั้ง`, "bad"); delete it.pack; } redrawLines(); return; }
+      if (it.pack) { if (!unitsOf(r).some(u => u.n === it.pack.sub) && !(it.pack.f > 0)) { toast(`ระบุว่า 1 ${it.pack.sub} = กี่ ${r.unit}`, "info"); const x = await packModal(it.pack, r, it.name); if (x && x !== "remove") { it.pack = x; } else if (x === "remove") delete it.pack; else it.stockItemId = ""; } redrawLines(); return; }
       if (r.unit) { it.unit = r.unit; $("[data-f=unit]", tr).value = r.unit; }
       if (!num(it.price) && r.avgCost) { it.price = r.avgCost; $("[data-f=price]", tr).value = r.avgCost; }
       redraw(); recalc();
@@ -1002,33 +1002,39 @@ function companyHead(title, sub) {
 /* ===== v3.6 หน่วยแพ็ค: ซื้อเป็นถุง/แพ็ค แต่คิดราคาตามหน่วยย่อย (เช่น 2 ถุง × 3 กก. × 150 บาท/กก.) ===== */
 const packQty = p => r4c(num(p.n) * num(p.per));
 const r4c = x => Math.round(x * 10000) / 10000;
-const packTxt = p => p ? `${fmtQ(p.n)} ${esc(p.unit)} × ${fmtQ(p.per)} ${esc(p.sub)} = ${fmtQ(packQty(p))} ${esc(p.sub)} · ${fmt(p.price)}/${esc(p.sub)}` : "";
+const packTxt = p => p ? `${fmtQ(p.n)} ${esc(p.unit)} × ${fmtQ(p.per)} ${esc(p.sub)} = ${fmtQ(packQty(p))} ${esc(p.sub)} · ${fmt(p.price)}/${esc(p.sub)}${p.f > 0 ? ` (1 ${esc(p.sub)} = ${fmtQ(p.f)} ${esc(p.fu || "")})` : ""}` : "";
 const packDocTxt = p => p ? `${fmtQ(p.n)} ${esc(p.unit)} × ${fmtQ(p.per)} ${esc(p.sub)} (${fmt(num(p.per) * num(p.price))}/${esc(p.unit)})` : "";
 // it = สินค้าในสต็อก (ถ้ามี) → หน่วยย่อยเลือกจากหน่วยของสินค้า, ค่าเริ่มต้นจากหน่วยเสริม (เช่น 1 ถุง = 3 กก.)
 function packModal(init, it, name) {
   return new Promise(res => {
     const ex = it && (it.units || [])[0], p = init ? { ...init } : { unit: ex ? ex.n : "ถุง", n: "", per: ex ? ex.f : "", sub: it ? it.unit : "กก.", price: "" };
-    const subs = it ? unitsOf(it).filter(u => u.n) : null;
+    const subs = it ? unitsOf(it).filter(u => u.n) : [];
+    const known = u => !it || subs.some(x => x.n.toLowerCase() === String(u || "").trim().toLowerCase());
     const m = openModal({ title: "หน่วยแพ็ค" + (name ? " · " + esc(name) : ""), body: `<div class="muted small" style="margin-bottom:10px">ซื้อเป็นถุง/แพ็ค แต่ร้านคิดราคาตามน้ำหนัก เช่น 2 ถุง × 3 กก. × 150 บาท/กก.</div>
       <div class="pk-grid">
         <label class="field"><span>หน่วยแพ็ค</span><input class="input" data-k="unit" value="${esc(p.unit)}" list="pk-units" placeholder="ถุง"></label>
         <label class="field"><span>จำนวนแพ็ค</span><input class="input num" data-k="n" inputmode="decimal" value="${esc(p.n)}" placeholder="2"></label>
         <label class="field"><span>ปริมาณต่อแพ็ค</span><input class="input num" data-k="per" inputmode="decimal" value="${esc(p.per)}" placeholder="3"></label>
-        <label class="field"><span>หน่วยย่อย</span>${subs ? `<select class="input" data-k="sub">${subs.map(u => opt(u.n, u.n, u.n === p.sub)).join("")}</select>` : `<input class="input" data-k="sub" value="${esc(p.sub)}" list="pk-units" placeholder="กก.">`}</label>
+        <label class="field"><span>หน่วยย่อย (พิมพ์ได้)</span><input class="input" data-k="sub" value="${esc(p.sub)}" list="pk-subs" placeholder="กก."></label>
+        ${it ? `<label class="field pk-wide pk-conv" data-conv hidden><span>สต็อกนับเป็น “${esc(it.unit)}” — 1 <b data-cu></b> = กี่ ${esc(it.unit)}? <em>*</em></span><input class="input num" data-k="f" inputmode="decimal" value="${esc(p.f || "")}" placeholder="เช่น 0.1"></label>` : ""}
         <label class="field pk-wide"><span>ราคาต่อหน่วยย่อย (บาท)</span><input class="input num" data-k="price" inputmode="decimal" value="${esc(p.price)}" placeholder="150"></label>
-      </div><datalist id="pk-units">${[...new Set(["ถุง", "แพ็ค", "ลัง", "กล่อง", "กก.", "กรัม", "ลิตร"].concat(listNames("unit")))].map(n => opt(n)).join("")}</datalist>
+      </div><datalist id="pk-units">${[...new Set(["ถุง", "แพ็ค", "ลัง", "กล่อง", "กก.", "กรัม", "ลิตร"].concat(listNames("unit")))].map(n => opt(n)).join("")}</datalist><datalist id="pk-subs">${[...new Set(subs.map(u => u.n).concat(["กก.", "กรัม", "ขีด", "ลิตร", "มล.", "ชิ้น", "ฟอง"], listNames("unit")))].map(n => opt(n)).join("")}</datalist>
       <div class="pk-sum" data-sum></div>${it ? `<div class="small muted" style="margin-top:6px">สต็อกรับเข้าเป็น <b>${esc(it.unit)}</b> ตามปริมาณรวม</div>` : ""}`,
       foot: `${init ? `<button class="btn ghost danger-t" data-del>เอาแพ็คออก</button>` : ""}<button class="btn" data-close>ยกเลิก</button><button class="btn primary" data-ok>ใช้หน่วยแพ็ค</button>` });
     let done = false; const oc = m.close; m.close = () => { if (!done) { done = true; res(null); } oc(); }; $$("[data-close],[data-x]", m.el).forEach(b => { b.onclick = () => m.close(); });
     const get = () => { const o = {}; $$("[data-k]", m.el).forEach(x => { o[x.dataset.k] = x.value.trim(); }); return o; };
-    const sum = () => { const o = get(), tq = num(o.n) * num(o.per); $("[data-sum]", m.el).innerHTML = o.n && o.per ? `รวม <b>${fmtQ(tq)} ${esc(o.sub)}</b>${o.price !== "" ? ` · ${esc(o.unit || "แพ็ค")}ละ <b>${fmt(num(o.per) * num(o.price))}</b> · ยอดเงิน <b class="pk-amt">${baht(tq * num(o.price))}</b>` : ""}` : `<span class="muted">ใส่จำนวนแพ็คและปริมาณต่อแพ็ค</span>`; };
+    const sum = () => { const o = get(), tq = num(o.n) * num(o.per);
+      const cv = $("[data-conv]", m.el); if (cv) { cv.hidden = known(o.sub) || !o.sub; $("[data-cu]", m.el).textContent = o.sub; } $("[data-sum]", m.el).innerHTML = o.n && o.per ? `รวม <b>${fmtQ(tq)} ${esc(o.sub)}</b>${o.price !== "" ? ` · ${esc(o.unit || "แพ็ค")}ละ <b>${fmt(num(o.per) * num(o.price))}</b> · ยอดเงิน <b class="pk-amt">${baht(tq * num(o.price))}</b>` : ""}` : `<span class="muted">ใส่จำนวนแพ็คและปริมาณต่อแพ็ค</span>`; };
     $$("[data-k]", m.el).forEach(x => { x.oninput = sum; x.onchange = sum; }); sum();
     setTimeout(() => { const f = $("[data-k=n]", m.el); if (f && !p.n) f.focus(); }, 50);
     const del = $("[data-del]", m.el); if (del) del.onclick = () => { done = true; res("remove"); oc(); };
     $("[data-ok]", m.el).onclick = () => { const o = get();
       if (!o.unit) return toast("ใส่ชื่อหน่วยแพ็ค เช่น ถุง", "bad"); if (!(num(o.n) > 0)) return toast("ใส่จำนวน" + o.unit, "bad");
       if (!(num(o.per) > 0)) return toast("ใส่ปริมาณต่อ" + o.unit, "bad"); if (!o.sub) return toast("ใส่หน่วยย่อย เช่น กก.", "bad"); if (o.price === "" || !(num(o.price) >= 0)) return toast("ใส่ราคาต่อ" + o.sub, "bad");
-      done = true; res({ unit: o.unit, n: num(o.n), per: num(o.per), sub: o.sub, price: num(o.price) }); oc(); };
+      const kn = known(o.sub), sub = kn && it ? subs.find(x => x.n.toLowerCase() === o.sub.toLowerCase()).n : o.sub;
+      if (!kn && !(num(o.f) > 0)) { const f = $("[data-k=f]", m.el); f.focus(); return toast(`ระบุว่า 1 ${o.sub} = กี่ ${it.unit} (เพื่อรับเข้าสต็อกให้ถูก)`, "bad"); }
+      const out = { unit: o.unit, n: num(o.n), per: num(o.per), sub, price: num(o.price) }; if (!kn) { out.f = num(o.f); out.fu = it.unit; }
+      done = true; res(out); oc(); };
   });
 }
 function printDoc(d) {
@@ -1236,7 +1242,7 @@ async function stockQuick(c, st, self) {
       const qpk = $("[data-qpk]", card); if (qpk) qpk.onclick = async () => { const x = await packModal(st.pk[id], it, it.name); if (!x) return;
         if (x === "remove") delete st.pk[id]; else { st.pk[id] = x; cart[id] = packQty(x); cu[id] = x.sub; st.cp[id] = String(x.price); } drawGroups(); };
       if (mode === "in" && st.pk[id]) { [inp, $("[data-qp]", card), $("[data-qu]", card)].forEach(x => { if (!x) return; x.dataset.dv = ""; x.tabIndex = -1; if (x.tagName === "SELECT") x.disabled = true; else x.readOnly = true; });
-        $$("[data-dec],[data-inc]", card).forEach(b => { b.disabled = true; }); $(".q-step", card).classList.add("dv"); }
+        $$("[data-dec],[data-inc]", card).forEach(b => { b.disabled = true; }); $(".q-step", card).classList.add("dv"); const qun = $(".q-unit", card); if (qun) qun.hidden = true; const pu = $("[data-pu]", card); if (pu) pu.textContent = st.pk[id].sub; }
       inp.onclick = () => inp.select();
       inp.oninput = () => { const v = num(inp.value); if (v > 0) { cart[id] = v; refresh(); } };
       inp.onblur = () => { if (!(num(inp.value) > 0)) set(0); };
@@ -1484,7 +1490,8 @@ async function receiveModal(poId, after) {
   $$("[data-r]", el).forEach(r => { const k = r.dataset.r, l = lines[k], it = itOf(l);
     const paint = () => { const pk = packs[k], q = $("[data-q]", r), u = $("[data-u]", r), pr = $("[data-p]", r);
       [q, u, pr].forEach(x => { if (pk) { x.dataset.dv = ""; x.tabIndex = -1; if (x.tagName === "SELECT") x.disabled = true; else x.readOnly = true; } else { delete x.dataset.dv; x.tabIndex = 0; if (x.tagName === "SELECT") x.disabled = false; else x.readOnly = x.hasAttribute("data-ro0"); } });
-      if (pk) { q.value = packQty(pk); if (u.tagName === "SELECT") u.value = pk.sub; else u.value = pk.sub; pr.value = pk.price; }
+      if (u.tagName === "SELECT") u.hidden = !!pk;
+      if (pk) { q.value = packQty(pk); if (u.tagName !== "SELECT") u.value = pk.sub; pr.value = pk.price; }
       $("[data-rpkw]", r).innerHTML = pk ? `<div class="pk-chip" data-rpk>📦 ${packTxt(pk)} <span class="pk-ed">แก้</span></div>` : `<button type="button" class="pk-add" data-rpk>${icon("plus")} หน่วยแพ็ค <span class="muted">(ถุง × กก.)</span></button>`;
       $("[data-rpk]", r).onclick = async () => { const x = await packModal(packs[k], it, l.name); if (!x) return; if (x === "remove") delete packs[k]; else packs[k] = x; paint(); upd(); }; };
     const u0 = $("[data-u]", r); if (u0.readOnly) u0.setAttribute("data-ro0", "");
@@ -1844,7 +1851,7 @@ async function stockBatchModal(kind, preId, after) {
     $$(".bt-row", el).forEach(r => { const k = +r.dataset.k, l = sel[k], it = items.find(i => i.id === l.id);
       const upd = () => { $("[data-binfo]", r).innerHTML = lineInfo(l); drawTotal(); };
       $("[data-bqty]", r).oninput = e => { l.qty = e.target.value; upd(); };
-      if (l.pack) { [$("[data-bqty]", r), $("[data-bpr]", r)].forEach(x => { if (x) { x.readOnly = true; x.dataset.dv = ""; x.tabIndex = -1; } }); const bu0 = $("[data-bu]", r); if (bu0) { bu0.disabled = true; bu0.dataset.dv = ""; } }
+      if (l.pack) { [$("[data-bqty]", r), $("[data-bpr]", r)].forEach(x => { if (x) { x.readOnly = true; x.dataset.dv = ""; x.tabIndex = -1; } }); const bu0 = $("[data-bu]", r); if (bu0) { bu0.disabled = true; bu0.dataset.dv = ""; bu0.hidden = true; } const pu0 = $("[data-bpu]", r); if (pu0) pu0.textContent = "/ " + l.pack.sub; }
       const bpk = $("[data-bpk]", r); if (bpk) bpk.onclick = async () => { const x = await packModal(l.pack, it, it.name); if (!x) return;
         if (x === "remove") delete l.pack; else { l.pack = x; l.qty = String(packQty(x)); l.unit = x.sub; l.price = String(x.price); } drawSel(); };
       const bu = $("[data-bu]", r); if (bu) bu.onchange = () => { l.unit = bu.value; const pr = $("[data-bpr]", r); if (pr) pr.placeholder = fmt(it.avgCost * ufOf(it, l.unit)); const pu = $("[data-bpu]", r); if (pu) pu.textContent = "/ " + l.unit; upd(); };
