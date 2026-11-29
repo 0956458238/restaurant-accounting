@@ -13,7 +13,7 @@ const crypto = require("crypto");
 const { Pool } = require("pg");
 
 const PORT = Number(process.env.PORT) || 3000;
-const BUILD_ID = "3.3.0";
+const BUILD_ID = "3.4.0";
 const INIT_ADMIN_USER = String(process.env.ADMIN_USER || "admin").trim();
 const INIT_ADMIN_PASS = String(process.env.ADMIN_PASS || "admin1234");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -298,6 +298,9 @@ async function initDb() {
       status TEXT NOT NULL DEFAULT 'open', tracking_url TEXT, created_at BIGINT, created_by TEXT, accepted_at BIGINT, accepted_by TEXT, shipping_at BIGINT, done_at BIGINT, done_by TEXT, cancel_reason TEXT);
     CREATE INDEX IF NOT EXISTS idx_pos_groups_branch ON pos_groups(branch_id, status);
     ALTER TABLE pos_groups ADD COLUMN IF NOT EXISTS asap BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE pos_groups ADD COLUMN IF NOT EXISTS host_token TEXT;
+    ALTER TABLE pos_groups ADD COLUMN IF NOT EXISTS submitted_at BIGINT;
+    CREATE TABLE IF NOT EXISTS pos_help (id TEXT PRIMARY KEY, branch_id TEXT NOT NULL, group_id TEXT, name TEXT, phone TEXT, message TEXT, page TEXT, status TEXT NOT NULL DEFAULT 'new', created_at BIGINT, done_by TEXT, done_at BIGINT);
     CREATE TABLE IF NOT EXISTS pos_reviews (id TEXT PRIMARY KEY, branch_id TEXT NOT NULL, group_id TEXT, order_id TEXT, source TEXT, name TEXT, rating INT NOT NULL, comment TEXT, created_at BIGINT);
     CREATE INDEX IF NOT EXISTS idx_pos_reviews_branch ON pos_reviews(branch_id, created_at);
     CREATE TABLE IF NOT EXISTS line_outbox (id TEXT PRIMARY KEY, target TEXT NOT NULL, text TEXT, created_at BIGINT, sent_at BIGINT, fail_count INT, last_error TEXT);
@@ -1979,7 +1982,7 @@ QRCode.createBytes = function(buffer, rsBlocks) {
    ===================================================================== */
 const POS_TERMS = "ร้านจะเรียกแมสเซนเจอร์ไปส่งให้ — ค่าจัดส่งไม่รวมในยอดที่โอนให้ร้าน ผู้เปิดลิงก์/ผู้รับของ ชำระค่าส่งกับแมสเองเมื่อได้รับของ (เก็บเงินปลายทาง)";
 const POS_DEFAULT = { qrMode: "none", promptpayId: "", merchantTemplate: "", incomeCategory: "", chQr: "", chCash: "", shopName: "", receiptFooter: "ขอบคุณที่ใช้บริการ", autoIncome: true, displayKey: "", menuCats: [],
-  orderKey: "", selfOrder: false, onlineOrder: false, allowPickup: true, allowDelivery: true, deliveryTerms: POS_TERMS, onlineNote: "", maxDays: 30, frameV: 0, frameX: 50, frameY: 50, frameSize: 45 };
+  orderKey: "", selfOrder: false, onlineOrder: false, allowPickup: true, allowDelivery: true, deliveryTerms: POS_TERMS, onlineNote: "", maxDays: 30, frameV: 0, frameX: 50, frameY: 50, frameSize: 45, helpPhone: "081-521-6982" };
 const posDisplay = {}; // หน้าจอลูกค้า (เก็บในหน่วยความจำ) bid -> { mode, amount, svg, items, at }
 async function posConfig(bid) {
   const r = (await pool.query("SELECT data FROM pos_config WHERE branch_id=$1", [bid])).rows[0];
@@ -2098,7 +2101,7 @@ route("GET", B + "/pos/boot", async ctx => {
   const ch = (await pool.query("SELECT name, is_credit FROM lists WHERE branch_id=$1 AND kind='payment_channel' ORDER BY sort_order", [ctx.branch.id])).rows;
   return { config: { qrMode: c.qrMode, qrReady: !!posQrPayload(c, 1), promptpayId: c.promptpayId, merchantCode: c.merchantTemplate ? (() => { try { return checkMerchantTemplate(c.merchantTemplate); } catch (e) { return ""; } })() : "",
       incomeCategory: c.incomeCategory, chQr: c.chQr, chCash: c.chCash, shopName: c.shopName || ctx.branch.name, receiptFooter: c.receiptFooter, autoIncome: c.autoIncome !== false, displayKey: c.displayKey, menuCats: c.menuCats || [],
-      orderKey: c.orderKey, selfOrder: !!c.selfOrder, onlineOrder: !!c.onlineOrder, allowPickup: c.allowPickup !== false, allowDelivery: c.allowDelivery !== false, deliveryTerms: c.deliveryTerms || POS_TERMS, onlineNote: c.onlineNote || "", maxDays: c.maxDays,
+      orderKey: c.orderKey, selfOrder: !!c.selfOrder, onlineOrder: !!c.onlineOrder, allowPickup: c.allowPickup !== false, allowDelivery: c.allowDelivery !== false, deliveryTerms: c.deliveryTerms || POS_TERMS, onlineNote: c.onlineNote || "", maxDays: c.maxDays, helpPhone: c.helpPhone == null ? "081-521-6982" : c.helpPhone,
       frame: posFrameInfo(ctx.branch.id, c) },
     menu: await posMenuList(ctx.branch.id, can(ctx, "pos_admin", "view")), channels: ch.filter(x => !x.is_credit).map(x => x.name),
     canAdmin: can(ctx, "pos_admin", "edit"), canSell: can(ctx, "pos", "edit"), today: todayBkk() };
@@ -2219,6 +2222,7 @@ route("PUT", B + "/pos/config", async ctx => {
   for (const k of ["selfOrder", "onlineOrder", "allowPickup", "allowDelivery"]) if (b[k] !== undefined) c[k] = !!b[k];
   if (b.deliveryTerms !== undefined) c.deliveryTerms = str(b.deliveryTerms, 1000) || POS_TERMS;
   if (b.onlineNote !== undefined) c.onlineNote = str(b.onlineNote, 500);
+  if (b.helpPhone !== undefined) c.helpPhone = str(b.helpPhone, 30);
   if (b.maxDays !== undefined) c.maxDays = Math.max(0, Math.min(90, Math.floor(num(b.maxDays, 30))));
   if (b.frameX !== undefined) c.frameX = Math.max(0, Math.min(100, num(b.frameX, 50)));
   if (b.frameY !== undefined) c.frameY = Math.max(0, Math.min(100, num(b.frameY, 50)));
@@ -2346,7 +2350,7 @@ route("GET", B + "/pos/orders", async ctx => {
   if (ctx.query.online) { // ออเดอร์สั่งกลุ่ม/นอกร้าน: แสดงตามวันที่รับ/ส่งของ + ที่รอยืนยันทั้งหมด
     rows = rows.filter(r => r.source !== "group");
     const gr = (await pool.query("SELECT " + POS_ORDER_COLS.split(", ").map(c => c.includes("(") ? c.replace(/\b(slip)\b/g, "o.slip") : "o." + c).join(", ") + ` FROM pos_orders o JOIN pos_groups g ON g.id=o.group_id
-      WHERE o.branch_id=$1 AND o.status NOT IN ('rejected') AND ((g.target_date BETWEEN $2 AND $3) OR o.status='pending') ORDER BY o.created_at`, [ctx.branch.id, from, to])).rows;
+      WHERE o.branch_id=$1 AND o.status NOT IN ('rejected') AND NOT (g.kind='customer' AND g.status='open') AND ((g.target_date BETWEEN $2 AND $3) OR o.status='pending') ORDER BY o.created_at`, [ctx.branch.id, from, to])).rows;
     if (gr.length) (await pool.query("SELECT " + GROUP_COLS + " FROM pos_groups WHERE id IN (" + [...new Set(gr.map(r => r.group_id))].map((x, i) => "$" + (i + 1)).join(",") + ")", [...new Set(gr.map(r => r.group_id))])).rows.forEach(g => { groups[g.id] = groupOut(g, true); });
     rows = rows.concat(gr);
   }
@@ -2461,7 +2465,7 @@ async function pubShopByBranch(bid) {
 async function pubShopOut(b, c, withMenu) {
   const out = { shop: c.shopName || b.name, branch: b.name, logo: b.logo || "", color: b.color || "", phone: b.phone || "", qrReady: !!posQrPayload(c, 1), frame: posFrameInfo(b.id, c),
     selfOrder: !!c.selfOrder, onlineOrder: !!c.onlineOrder, allowPickup: c.allowPickup !== false, allowDelivery: c.allowDelivery !== false, terms: c.deliveryTerms || POS_TERMS, note: c.onlineNote || "",
-    maxDays: c.maxDays == null ? 30 : c.maxDays, today: todayBkk(), menuCats: c.menuCats || [], center: b.checkin_lat != null ? { lat: Number(b.checkin_lat), lng: Number(b.checkin_lng) } : null };
+    maxDays: c.maxDays == null ? 30 : c.maxDays, today: todayBkk(), menuCats: c.menuCats || [], helpPhone: c.helpPhone == null ? "081-521-6982" : c.helpPhone, center: b.checkin_lat != null ? { lat: Number(b.checkin_lat), lng: Number(b.checkin_lng) } : null };
   if (withMenu) out.menu = (await posMenuList(b.id, false)).map(m => ({ ...m, img: m.imageV ? "/api/pub/img/" + b.id + "/" + m.id + "?v=" + m.imageV : "" }));
   return out;
 }
@@ -2490,7 +2494,7 @@ route("POST", "/api/pub/shop/:key/order", async (ctx, req) => {
   const queueNo = String(q).padStart(3, "0"), id = uid(), token = crypto.randomBytes(16).toString("hex"), name = str(body.name, 80);
   await pool.query(`INSERT INTO pos_orders (id,branch_id,queue_no,order_date,items_json,subtotal,discount,total,status,pay_method,pay_channel,slip,note,created_by,created_at,refund_amount,source,cust_name,token)
     VALUES ($1,$2,$3,$4,$5,$6,0,$6,'pending','qr',$7,$8,$9,$10,$11,0,'self',$12,$13)`, [id, b.id, queueNo, day, JSON.stringify(items), total, channel, slip, str(body.note, 300), "สั่งเอง" + (name ? " · " + name : ""), now(), name, token]);
-  await logActivity(pubCtx(req, "ลูกค้าสั่งเอง"), "pos_self_order", "ลูกค้าสั่งเอง คิว " + queueNo + " ฿" + total.toFixed(2) + " (รอยืนยันรับเงิน)", b.id);
+  await logActivity(pubCtx(req, "ลูกค้าสั่งเอง"), "pos_self_order", "ลูกค้าสั่งเองที่โต๊ะ คิว " + queueNo + (name ? " · " + name : "") + " · รอยืนยันรับเงิน\n" + itemLines(items) + (str(body.note, 300) ? "\nหมายเหตุ: " + str(body.note, 300) : "") + "\nรวม ฿" + total.toFixed(2), b.id);
   return { ok: true, token, queueNo, total };
 });
 route("GET", "/api/pub/shop/:key/my", async ctx => {
@@ -2524,9 +2528,10 @@ function groupFields(b, c, forShop) {
 async function groupCreate(bid, f, kind, by) {
   const id = uid(); let code;
   for (let i = 0; i < 5; i++) { code = crypto.randomBytes(8).toString("base64").replace(/[^A-Za-z0-9]/g, "").slice(0, 10); if (code.length === 10 && !(await pool.query("SELECT 1 FROM pos_groups WHERE code=$1", [code])).rows.length) break; }
-  await pool.query(`INSERT INTO pos_groups (id,branch_id,code,kind,title,host_name,host_phone,fulfil,address,lat,lng,target_date,target_time,note,status,created_at,created_by,asap) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'open',$15,$16,$17)`,
-    [id, bid, code, kind, f.title, f.hostName, f.hostPhone, f.fulfil, f.address, f.lat, f.lng, f.date, f.time, f.note, now(), by, !!f.asap]);
-  return { id, code };
+  const hostToken = kind === "customer" ? crypto.randomBytes(16).toString("hex") : null;
+  await pool.query(`INSERT INTO pos_groups (id,branch_id,code,kind,title,host_name,host_phone,fulfil,address,lat,lng,target_date,target_time,note,status,created_at,created_by,asap,host_token) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'open',$15,$16,$17,$18)`,
+    [id, bid, code, kind, f.title, f.hostName, f.hostPhone, f.fulfil, f.address, f.lat, f.lng, f.date, f.time, f.note, now(), by, !!f.asap, hostToken]);
+  return { id, code, hostToken };
 }
 route("POST", "/api/pub/shop/:key/group", async (ctx, req) => {
   const { b, c } = await pubShopByKey(ctx.params.key); if (!c.onlineOrder) throw bad("ร้านปิดรับออเดอร์ออนไลน์อยู่");
@@ -2534,14 +2539,25 @@ route("POST", "/api/pub/shop/:key/group", async (ctx, req) => {
   const f = groupFields(ctx.body || {}, c, false); f.title = "";
   const g = await groupCreate(b.id, f, "customer", f.hostName);
   await logActivity(pubCtx(req, f.hostName), "pos_group_new", "ลูกค้าเปิดลิงก์สั่งกลุ่ม " + g.code + " · " + f.hostName + " · " + (f.fulfil === "delivery" ? "จัดส่ง" : "มารับเอง") + " " + f.date, b.id);
-  return { ok: true, code: g.code };
+  return { ok: true, code: g.code, hostToken: g.hostToken };
 });
-const GROUP_COLS = "id, branch_id, code, kind, title, host_name, host_phone, fulfil, address, lat, lng, target_date, target_time, note, status, tracking_url, created_at, created_by, accepted_at, accepted_by, shipping_at, done_at, done_by, cancel_reason, asap";
+// ข้อความรายละเอียดสำหรับแจ้งเตือน LINE
+const bahtTxt = n => "฿" + Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function itemLines(items) {
+  return (items || []).map(i => "• " + i.qty + "× " + i.name + (i.type ? " (" + i.type + ")" : "") + (i.addons || []).map(a => " +" + a.name + "×" + a.qty).join("") + " = " + bahtTxt(i.total) + (i.note ? "\n   📝 " + i.note : "")).join("\n");
+}
+const groupHead = g => (g.title || "กลุ่มของ " + (g.host_name || "")) + " · " + (g.fulfil === "delivery" ? "ร้านจัดส่ง" : "มารับเองที่ร้าน") + " · " + (g.asap ? "สั่งตอนนี้" : g.target_date + (g.target_time ? " " + g.target_time + " น." : "")) + (g.fulfil === "delivery" && g.address ? "\nส่งที่: " + g.address : "") + (g.fulfil === "delivery" && g.lat != null ? "\nแผนที่: https://www.google.com/maps?q=" + g.lat + "," + g.lng : "");
+async function groupSummaryText(g) {
+  const rows = (await pool.query("SELECT cust_name, cust_phone, items_json, total, refund_amount, status, note FROM pos_orders WHERE group_id=$1 ORDER BY created_at", [g.id])).rows.filter(r => !["rejected", "cancelled"].includes(r.status));
+  const sum = rows.reduce((a, r) => a + Number(r.total) - (Number(r.refund_amount) || 0), 0);
+  return groupHead(g) + "\nสรุปทั้งหมด " + rows.length + " ออเดอร์ รวม " + bahtTxt(sum) + "\n" + rows.map(r => "👤 " + (r.cust_name || "-") + (r.cust_phone ? " (" + r.cust_phone + ")" : "") + " · " + bahtTxt(Number(r.total) - (Number(r.refund_amount) || 0)) + "\n" + itemLines(posJson(r.items_json, [])) + (r.note ? "\n   หมายเหตุ: " + r.note : "")).join("\n");
+}
+const GROUP_COLS = "id, branch_id, code, kind, title, host_name, host_phone, fulfil, address, lat, lng, target_date, target_time, note, status, tracking_url, created_at, created_by, accepted_at, accepted_by, shipping_at, done_at, done_by, cancel_reason, asap, host_token, submitted_at";
 function groupOut(g, full) {
   const ph = String(g.host_phone || "").replace(/\D/g, ""), masked = ph.length >= 7 ? ph.slice(0, 3) + "-xxx-" + ph.slice(-4) : "";
   return { id: full ? g.id : undefined, code: g.code, kind: g.kind, title: g.title || "", hostName: g.host_name || "", hostPhone: full ? (g.host_phone || "") : undefined, hostPhoneMasked: masked, fulfil: g.fulfil, address: g.address || "",
     lat: g.lat == null ? null : Number(g.lat), lng: g.lng == null ? null : Number(g.lng), date: g.target_date, time: g.target_time || "", asap: !!g.asap, note: g.note || "", status: g.status, trackingUrl: g.tracking_url || "",
-    createdAt: Number(g.created_at), createdBy: full ? (g.created_by || "") : undefined, acceptedAt: Number(g.accepted_at) || null, shippingAt: Number(g.shipping_at) || null, doneAt: Number(g.done_at) || null, doneBy: g.done_by || "", cancelReason: g.cancel_reason || "" };
+    createdAt: Number(g.created_at), createdBy: full ? (g.created_by || "") : undefined, submittedAt: Number(g.submitted_at) || null, acceptedAt: Number(g.accepted_at) || null, shippingAt: Number(g.shipping_at) || null, doneAt: Number(g.done_at) || null, doneBy: g.done_by || "", cancelReason: g.cancel_reason || "" };
 }
 async function groupByCode(code) {
   code = String(code || "").replace(/[^A-Za-z0-9]/g, "").slice(0, 20);
@@ -2554,7 +2570,8 @@ route("GET", "/api/pub/g/:code", async ctx => {
   const g = await groupByCode(ctx.params.code), { b, c } = await pubShopByBranch(g.branch_id);
   const mine = new Set(String(ctx.query.t || "").split(",").map(x => x.replace(/[^a-f0-9]/g, "")).filter(Boolean));
   const rows = await groupOrders(g.id);
-  return { group: groupOut(g), shop: await pubShopOut(b, c, g.status === "open"), sum: groupSum(rows),
+  const isHost = !!(g.host_token && String(ctx.query.h || "") === g.host_token);
+  return { group: { ...groupOut(g), isHost }, drafts: g.status === "open" ? draftsOf(g.code) : [], shop: await pubShopOut(b, c, g.status === "open"), sum: groupSum(rows),
     orders: rows.map(r => ({ ref: r.id.slice(0, 8), name: r.cust_name || "", items: posJson(r.items_json, []), total: Number(r.total), status: r.status, reason: r.status === "rejected" ? (r.cancel_reason || "") : "", mine: mine.has(r.token), createdAt: Number(r.created_at), note: r.note || "" })) };
 });
 route("POST", "/api/pub/g/:code/quote", async ctx => {
@@ -2576,8 +2593,60 @@ route("POST", "/api/pub/g/:code/order", async (ctx, req) => {
   const channel = await posQrChannel(b.id, c), id = uid(), token = crypto.randomBytes(16).toString("hex"), day = todayBkk();
   await pool.query(`INSERT INTO pos_orders (id,branch_id,queue_no,order_date,items_json,subtotal,discount,total,status,pay_method,pay_channel,slip,note,created_by,created_at,refund_amount,source,group_id,cust_name,cust_phone,token)
     VALUES ($1,$2,$3,$4,$5,$6,0,$6,'pending','qr',$7,$8,$9,$10,$11,0,'group',$12,$13,$14,$15)`, [id, b.id, "G-" + g.code.slice(0, 4).toUpperCase(), day, JSON.stringify(items), total, channel, slip, str(body.note, 300), "สั่งกลุ่ม · " + name, now(), g.id, name, phone, token]);
-  await logActivity(pubCtx(req, name), "pos_group_order", "สั่งในลิงก์กลุ่ม " + g.code + " · " + name + " ฿" + total.toFixed(2) + " (แนบสลิปแล้ว)", b.id);
+  await logActivity(pubCtx(req, name), g.kind === "shop" ? "pos_group_order" : "pos_group_order_wait", "สั่งออนไลน์ใหม่ · แนบสลิปแล้ว รอตรวจ\n" + groupHead(g) + "\nผู้สั่ง: " + name + (phone ? " (" + phone + ")" : "") + "\n" + itemLines(items) + (str(body.note, 300) ? "\nหมายเหตุ: " + str(body.note, 300) : "") + "\nรวม ฿" + total.toFixed(2), b.id);
   return { ok: true, token, total };
+});
+// ผู้เปิดกลุ่มกด "พร้อมส่งออเดอร์ให้ร้าน" → ปิดรับสั่ง ร้านเห็น + แจ้ง LINE รายละเอียดทั้งหมด
+// สถานะ "กำลังสั่ง" ของเพื่อนในกลุ่ม (เก็บในหน่วยความจำ หมดอายุถ้าไม่มีสัญญาณ 2 นาที)
+const groupDrafts = new Map();
+function draftsOf(code) { const m = groupDrafts.get(code); if (!m) return []; const t = now(); for (const [k, v] of m) if (t - v.at > 120000) m.delete(k); return [...m.values()].map(v => ({ name: v.name, count: v.count, total: v.total, stage: v.stage, at: v.at })); }
+route("POST", "/api/pub/g/:code/draft", async ctx => {
+  const g = await groupByCode(ctx.params.code), b = ctx.body || {}, cid = String(b.cid || "").replace(/[^a-z0-9]/gi, "").slice(0, 40);
+  if (!cid) throw bad("cid");
+  let m = groupDrafts.get(g.code); if (!m) { m = new Map(); groupDrafts.set(g.code, m); if (groupDrafts.size > 2000) groupDrafts.clear(); }
+  if (b.done || g.status !== "open") m.delete(cid);
+  else m.set(cid, { name: str(b.name, 80) || "เพื่อน", count: Math.max(0, Math.min(999, Math.round(num(b.count, 0)))), total: r2(Math.max(0, num(b.total, 0))), stage: b.stage === "paying" ? "paying" : "menu", at: now() });
+  return { ok: true };
+});
+route("POST", "/api/pub/g/:code/submit", async (ctx, req) => {
+  const g = await groupByCode(ctx.params.code);
+  if (!g.host_token || String((ctx.body || {}).h || "") !== g.host_token) throw new HttpError(403, "เฉพาะผู้เปิดกลุ่มเท่านั้นที่กดส่งออเดอร์ให้ร้านได้");
+  if (g.status === "submitted") return { ok: true };
+  if (g.status !== "open") throw bad("ลิงก์นี้ส่งให้ร้านไปแล้ว");
+  const rows = (await pool.query("SELECT status FROM pos_orders WHERE group_id=$1", [g.id])).rows.filter(r => !["rejected", "cancelled"].includes(r.status));
+  if (!rows.length) throw bad("ยังไม่มีใครสั่ง — สั่งอย่างน้อย 1 รายการก่อนส่งให้ร้าน");
+  await pool.query("UPDATE pos_groups SET status='submitted', submitted_at=$1 WHERE id=$2 AND status='open'", [now(), g.id]);
+  await logActivity(pubCtx(req, g.host_name), "pos_group_submit", "📦 ออเดอร์กลุ่มพร้อมให้ร้านจัดทำ — " + (g.host_name || "ผู้เปิดกลุ่ม") + " กดส่งแล้ว (ตรวจสลิปแล้วกดรับออเดอร์)\n" + await groupSummaryText(g), g.branch_id);
+  return { ok: true };
+});
+route("POST", "/api/pub/g/:code/reopen", async ctx => {
+  const g = await groupByCode(ctx.params.code);
+  if (!g.host_token || String((ctx.body || {}).h || "") !== g.host_token) throw new HttpError(403, "เฉพาะผู้เปิดกลุ่มเท่านั้น");
+  if (g.status !== "submitted") throw bad(g.status === "open" ? "ลิงก์ยังเปิดรับสั่งอยู่" : "ร้านรับออเดอร์ไปแล้ว แก้ไม่ได้ — ติดต่อร้าน");
+  await pool.query("UPDATE pos_groups SET status='open', submitted_at=NULL WHERE id=$1 AND status='submitted'", [g.id]);
+  return { ok: true };
+});
+// ขอความช่วยเหลือ: ให้ร้านโทรกลับ (แจ้ง LINE ทันที)
+route("POST", "/api/pub/help", async (ctx, req) => {
+  const b0 = ctx.body || {}; let bid, g = null, where = "";
+  if (b0.code) { g = await groupByCode(b0.code); bid = g.branch_id; where = "ลิงก์กลุ่ม " + (g.title || "กลุ่มของ " + (g.host_name || "")); }
+  else { const { b } = await pubShopByKey(b0.key); bid = b.id; where = b0.page === "self" ? "หน้าสั่งเองในร้าน" : "หน้าสั่งออนไลน์"; }
+  pubLimit(req, "help", 5);
+  const name = str(b0.name, 80), phone = str(b0.phone, 30).replace(/[^0-9+\- ]/g, ""), msg = str(b0.message, 500);
+  if (phone.replace(/\D/g, "").length < 9) throw bad("กรุณาใส่เบอร์โทรให้ถูกต้อง");
+  await pool.query("INSERT INTO pos_help (id,branch_id,group_id,name,phone,message,page,status,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,'new',$8)", [uid(), bid, g ? g.id : null, name, phone, msg, where, now()]);
+  await logActivity(pubCtx(req, name || "ลูกค้า"), "pos_help", "📞 ลูกค้าขอให้ร้านติดต่อกลับ\nชื่อ: " + (name || "-") + "\nเบอร์: " + phone + "\nจาก: " + where + (msg ? "\nเรื่อง: " + msg : "") + (g ? "\nลิงก์: " + String(req.headers["x-forwarded-proto"] || "https").split(",")[0] + "://" + req.headers.host + "/g/" + g.code : ""), bid);
+  return { ok: true };
+});
+route("GET", B + "/pos/help", async ctx => {
+  await needPos(ctx, false, "view");
+  const rows = (await pool.query("SELECT * FROM pos_help WHERE branch_id=$1 ORDER BY (status='new') DESC, created_at DESC LIMIT 100", [ctx.branch.id])).rows;
+  return { help: rows.map(r => ({ id: r.id, name: r.name || "", phone: r.phone || "", message: r.message || "", page: r.page || "", status: r.status, createdAt: Number(r.created_at), doneBy: r.done_by || "", doneAt: Number(r.done_at) || null, groupId: r.group_id || "" })) };
+});
+route("POST", B + "/pos/help/:id/done", async ctx => {
+  await needPos(ctx, false, "edit");
+  await pool.query("UPDATE pos_help SET status='done', done_by=$1, done_at=$2 WHERE id=$3 AND branch_id=$4", [ctx.session.actor, now(), ctx.params.id, ctx.branch.id]);
+  return { ok: true };
 });
 route("POST", "/api/pub/g/:code/received", async (ctx, req) => {
   const g = await groupByCode(ctx.params.code);
@@ -2585,7 +2654,7 @@ route("POST", "/api/pub/g/:code/received", async (ctx, req) => {
   if (g.status !== "shipping") throw bad(g.status === "open" ? "ร้านยังไม่ได้รับออเดอร์" : g.status === "cancelled" ? "ลิงก์นี้ถูกยกเลิกแล้ว" : "ร้านยังไม่ได้ส่งของ");
   const name = str((ctx.body || {}).name, 80) || "ลูกค้า";
   await pool.query("UPDATE pos_groups SET status='done', done_at=$1, done_by=$2 WHERE id=$3 AND status='shipping'", [now(), "ลูกค้า: " + name, g.id]);
-  await logActivity(pubCtx(req, name), "pos_group_done", "ลูกค้ากดได้รับสินค้าแล้ว ลิงก์ " + g.code, g.branch_id);
+  await logActivity(pubCtx(req, name), "pos_group_done", "✅ จบงานสั่งออนไลน์ — ลูกค้า " + name + " กดได้รับของแล้ว\n" + await groupSummaryText(g), g.branch_id);
   return { ok: true };
 });
 // รีวิว (ไม่บังคับ) — หลังจบงานลิงก์กลุ่ม หรือหลังรับอาหารจากการสั่งเองในร้าน
@@ -2620,7 +2689,7 @@ route("GET", B + "/pos/reviews", async ctx => {
 route("GET", B + "/pos/groups", async ctx => {
   await needPos(ctx, false, "view");
   const st = str(ctx.query.status, 20), params = [ctx.branch.id]; let w = "branch_id=$1";
-  if (st === "active") w += " AND status IN ('open','accepted','shipping')"; else if (st) { params.push(st); w += " AND status=$2"; }
+  if (st === "active") w += " AND status IN ('open','submitted','accepted','shipping')"; else if (st) { params.push(st); w += " AND status=$2"; }
   const gs = (await pool.query("SELECT " + GROUP_COLS + " FROM pos_groups WHERE " + w + " ORDER BY (status='done' OR status='cancelled'), target_date, created_at DESC LIMIT 300", params)).rows;
   const agg = {}; if (gs.length) (await pool.query("SELECT group_id, status, COUNT(*)::int AS n, SUM(total)::float AS t FROM pos_orders WHERE group_id IN (" + gs.map((g, i) => "$" + (i + 1)).join(",") + ") GROUP BY group_id, status", gs.map(g => g.id))).rows.forEach(r => { const a = agg[r.group_id] = agg[r.group_id] || { count: 0, total: 0, pending: 0 }; if (r.status !== "rejected" && r.status !== "cancelled") { a.count += r.n; a.total = r2(a.total + r.t); } if (r.status === "pending") a.pending += r.n; });
   return { groups: gs.map(g => ({ ...groupOut(g, true), ...(agg[g.id] || { count: 0, total: 0, pending: 0 }) })) };
@@ -2649,7 +2718,7 @@ route("PUT", B + "/pos/groups/:id", async ctx => {
 // รับออเดอร์ทั้งหมด → ปิดรับสั่ง, ยืนยันสลิปทุกรายการที่ยังไม่ถูกปฏิเสธ, ลงรายรับ
 route("POST", B + "/pos/groups/:id/accept", async ctx => {
   await needPos(ctx, false, "edit"); const g = await groupFor(ctx);
-  if (g.status !== "open") throw bad("ลิงก์นี้ไม่ได้อยู่ในสถานะรอรับออเดอร์");
+  if (!["open", "submitted"].includes(g.status)) throw bad("ลิงก์นี้ไม่ได้อยู่ในสถานะรอรับออเดอร์");
   const rows = await groupOrders(g.id), pend = rows.filter(r => r.status === "pending");
   if (!pend.length && !rows.some(r => r.status === "paid")) throw bad("ยังไม่มีออเดอร์ให้รับ");
   await pool.query("UPDATE pos_orders SET status='paid', verified_at=$1, verified_by=$2 WHERE group_id=$3 AND status='pending'", [now(), ctx.session.actor, g.id]);
@@ -2671,12 +2740,12 @@ route("POST", B + "/pos/groups/:id/done", async ctx => {
   await needPos(ctx, false, "edit"); const g = await groupFor(ctx);
   if (!["accepted", "shipping"].includes(g.status)) throw bad("ปิดงานได้หลังรับออเดอร์แล้วเท่านั้น");
   await pool.query("UPDATE pos_groups SET status='done', done_at=$1, done_by=$2 WHERE id=$3", [now(), "ร้าน: " + ctx.session.actor, g.id]);
-  await logActivity(ctx, "pos_group_done", "ปิดงานลิงก์กลุ่ม " + g.code, ctx.branch.id);
+  await logActivity(ctx, "pos_group_done", "✅ จบงานสั่งออนไลน์ — ร้านปิดงานโดย " + ctx.session.actor + "\n" + await groupSummaryText(g), ctx.branch.id);
   return { ok: true };
 });
 route("POST", B + "/pos/groups/:id/cancel", async ctx => {
   await needPos(ctx, false, "edit"); const g = await groupFor(ctx), reason = str((ctx.body || {}).reason, 300);
-  if (!reason) throw bad("กรุณาใส่เหตุผล"); if (g.status !== "open") throw bad("ยกเลิกได้เฉพาะลิงก์ที่ยังไม่รับออเดอร์ (ถ้ารับแล้วให้ยกเลิก/คืนเงินรายบิล)");
+  if (!reason) throw bad("กรุณาใส่เหตุผล"); if (!["open", "submitted"].includes(g.status)) throw bad("ยกเลิกได้เฉพาะลิงก์ที่ยังไม่รับออเดอร์ (ถ้ารับแล้วให้ยกเลิก/คืนเงินรายบิล)");
   await pool.query("UPDATE pos_orders SET status='rejected', cancel_reason=$1, cancelled_at=$2, cancelled_by=$3 WHERE group_id=$4 AND status='pending'", [reason, now(), ctx.session.actor, g.id]);
   await pool.query("UPDATE pos_groups SET status='cancelled', cancel_reason=$1, done_at=$2, done_by=$3 WHERE id=$4", [reason, now(), "ร้าน: " + ctx.session.actor, g.id]);
   await logActivity(ctx, "pos_group_cancel", "ยกเลิกลิงก์กลุ่ม " + g.code + " (" + reason + ")", ctx.branch.id);
@@ -2694,7 +2763,7 @@ route("POST", B + "/pos/orders/:id/verify", async ctx => {
 route("POST", B + "/pos/orders/:id/reject", async ctx => {
   await needPos(ctx, false, "edit"); const o = await posOrderFor(ctx), reason = str((ctx.body || {}).reason, 300);
   if (o.status !== "pending") throw bad("ปฏิเสธได้เฉพาะออเดอร์ที่รอตรวจ"); if (!reason) throw bad("กรุณาใส่เหตุผล");
-  if (o.group_id) { const g = (await pool.query("SELECT status FROM pos_groups WHERE id=$1", [o.group_id])).rows[0]; if (g && g.status !== "open") throw bad("ลิงก์กลุ่มนี้รับออเดอร์ไปแล้ว"); }
+  if (o.group_id) { const g = (await pool.query("SELECT status FROM pos_groups WHERE id=$1", [o.group_id])).rows[0]; if (g && !["open", "submitted"].includes(g.status)) throw bad("ลิงก์กลุ่มนี้รับออเดอร์ไปแล้ว"); }
   await pool.query("UPDATE pos_orders SET status='rejected', cancel_reason=$1, cancelled_at=$2, cancelled_by=$3 WHERE id=$4", [reason, now(), ctx.session.actor, o.id]);
   await logActivity(ctx, "pos_reject", "ไม่รับออเดอร์ " + (o.cust_name || o.queue_no) + " ฿" + Number(o.total).toFixed(2) + " (" + reason + ")", ctx.branch.id);
   return { ok: true };
@@ -4909,8 +4978,9 @@ async function lineCfg() {
 }
 async function lineSave(c) { lineCache = null; await setSetting("line_config", JSON.stringify(c)); }
 function lineEventOf(action, detail) {
-  if (["pos_self_order", "pos_group_order", "pos_group_new"].includes(action)) return "online";
-  if (["pos_cancel", "pos_refund", "pos_group_cancel"].includes(action)) return "cancel";
+  // สั่งกลุ่ม: แจ้งเฉพาะตอนลูกค้าสั่ง+แนบสลิป และตอนจบงาน (ลูกค้ากดได้รับของ / ร้านปิดงาน)
+  if (["pos_self_order", "pos_group_order", "pos_group_submit", "pos_group_done", "pos_help"].includes(action)) return "online";
+  if (["pos_cancel", "pos_refund"].includes(action)) return "cancel";
   if (["checkin", "checkout"].includes(action)) return "checkin";
   if (action === "ot_request" || /รออนุมัติ/.test(detail || "") || (action === "po_create" && /^ส่งขออนุมัติ/.test(detail || ""))) return "approval";
   return null;
@@ -4924,13 +4994,13 @@ async function lineQueue(action, detail, branchId) {
     const bc = c.branches[branchId]; if (!bc || !bc.target || !(bc.events || {})[ev]) return;
     const b = (await pool.query("SELECT name FROM branches WHERE id=$1", [branchId])).rows[0];
     const t = new Date(now() + 7 * 3600000).toISOString().slice(11, 16);
-    await pool.query("INSERT INTO line_outbox (id,target,text,created_at) VALUES ($1,$2,$3,$4)", [uid(), bc.target, `${LINE_ICON[ev]} [${b ? b.name : ""}] ${t} ${detail}`.slice(0, 900), now()]);
+    await pool.query("INSERT INTO line_outbox (id,target,text,created_at) VALUES ($1,$2,$3,$4)", [uid(), bc.target, `${LINE_ICON[ev]} [${b ? b.name : ""}] ${t} ${detail}`.slice(0, 4500), now()]);
     if (!Number(c.batchMin)) setTimeout(() => lineFlush(true).catch(() => {}), 500);
   } catch (e) { console.error("line queue:", e.message); }
 }
 async function linePush(token, to, texts) {
   const msgs = []; let cur = "";
-  for (const t of texts) { if ((cur + "\n" + t).length > 4800) { msgs.push(cur); cur = t; } else cur = cur ? cur + "\n" + t : t; }
+  for (const t of texts) { if ((cur + "\n\n" + t).length > 4800) { msgs.push(cur); cur = t; } else cur = cur ? cur + "\n\n" + t : t; }
   if (cur) msgs.push(cur);
   for (let i = 0; i < msgs.length; i += 5) {
     const r = await fetch(LINE_API + "/v2/bot/message/push", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
