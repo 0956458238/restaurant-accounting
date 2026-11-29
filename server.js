@@ -13,7 +13,7 @@ const crypto = require("crypto");
 const { Pool } = require("pg");
 
 const PORT = Number(process.env.PORT) || 3000;
-const BUILD_ID = "3.5.2";
+const BUILD_ID = "3.6.0";
 const INIT_ADMIN_USER = String(process.env.ADMIN_USER || "admin").trim();
 const INIT_ADMIN_PASS = String(process.env.ADMIN_PASS || "admin1234");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -261,6 +261,7 @@ async function initDb() {
     CREATE INDEX IF NOT EXISTS idx_shop_branch ON shop_items(branch_id, status);
     ALTER TABLE shop_items ADD COLUMN IF NOT EXISTS po_id TEXT;
     ALTER TABLE shop_items ADD COLUMN IF NOT EXISTS reject_reason TEXT;
+    ALTER TABLE shop_items ADD COLUMN IF NOT EXISTS bought_pack TEXT;
     ALTER TABLE shop_items ADD COLUMN IF NOT EXISTS record_id TEXT, ADD COLUMN IF NOT EXISTS need_rec BOOLEAN NOT NULL DEFAULT FALSE;
     CREATE TABLE IF NOT EXISTS shop_files (id TEXT PRIMARY KEY, branch_id TEXT NOT NULL, po_id TEXT, shop_ids TEXT, kind TEXT, filename TEXT, mime TEXT, size INT, data TEXT, created_by TEXT, created_at BIGINT);
     CREATE INDEX IF NOT EXISTS idx_shop_files_po ON shop_files(po_id);
@@ -3269,6 +3270,47 @@ route("GET", "/api/admin/overview", async ctx => {
   const tot = k => r2(out.reduce((a, x) => a + x[k], 0));
   return { from, to, branches: out, months, totals: { income: tot("income"), expense: tot("expense"), invest: tot("invest"), net: tot("net"), cashNet: tot("cashNet"), stockAdj: tot("stockAdj"), stockValue: tot("stockValue"), employees: out.reduce((a, x) => a + x.employees, 0) } };
 });
+/* ===== v3.6 ราคาวัตถุดิบตามช่วงเวลา: ทุกครั้งที่ซื้อ/รับเข้า → ราคาต่อหน่วยหลัก ===== */
+async function pricePoints(bids, from, to, withExp) {
+  const arr = "{" + bids.map(i => '"' + String(i).replace(/["\\]/g, "") + '"').join(",") + "}", out = [];
+  const mv = (await pool.query(`SELECT m.branch_id, m.item_id, m.move_date, m.qty, m.unit_cost, m.in_unit, m.in_qty, m.in_price, m.ref_record_id, i.name, i.unit, i.category, rc.party, rc.doc_no
+    FROM stock_moves m JOIN stock_items i ON i.id=m.item_id LEFT JOIN records rc ON rc.id=m.ref_record_id
+    WHERE m.branch_id = ANY($1::text[]) AND m.kind='in' AND m.status='approved' AND m.unit_cost IS NOT NULL AND m.unit_cost > 0 AND m.xfer_id IS NULL
+      AND COALESCE(m.note,'') <> 'ยอดยกมา' AND m.move_date BETWEEN $2 AND $3 ORDER BY m.move_date, m.created_at`, [arr, from, to])).rows;
+  for (const r of mv) out.push({ key: (r.name || "").trim().toLowerCase() + "|" + (r.unit || ""), itemId: r.item_id, name: r.name, unit: r.unit || "", category: r.category || "", branchId: r.branch_id, date: r.move_date,
+    price: r4(Number(r.unit_cost)), qty: r4(Number(r.qty)), party: r.party || "", docNo: r.doc_no || "", src: r.ref_record_id ? "exp" : "stock",
+    pack: r.in_unit ? r4(Number(r.in_qty)) + " " + r.in_unit + (r.in_price != null ? " @ " + r2(Number(r.in_price)) : "") : "" });
+  if (withExp) { // บรรทัดรายจ่ายที่ไม่ได้ผูกสต็อก (มีหน่วย) — เช่น วัตถุดิบที่ไม่ได้ทำสต็อก
+    const rs = (await pool.query(`SELECT branch_id, rec_date, party, doc_no, items_json, subtotal, discount FROM records WHERE branch_id = ANY($1::text[]) AND type='expense' AND source='manual' AND rec_date BETWEEN $2 AND $3`, [arr, from, to])).rows;
+    for (const r of rs) { let its = []; try { its = JSON.parse(r.items_json || "[]"); } catch (e) {}
+      const ratio = Number(r.subtotal) > 0 ? (Number(r.subtotal) - Number(r.discount || 0)) / Number(r.subtotal) : 1;
+      for (const it of its) { if (it.stockItemId || !it.unit || !it.name || !(Number(it.qty) > 0) || !(Number(it.price) > 0)) continue;
+        out.push({ key: it.name.trim().toLowerCase() + "|" + it.unit, itemId: "", name: it.name, unit: it.unit, category: it.category || "", branchId: r.branch_id, date: r.rec_date,
+          price: r4(Number(it.price) * ratio), qty: r4(Number(it.qty)), party: r.party || "", docNo: r.doc_no || "", src: "line", pack: it.pack ? it.pack.n + " " + it.pack.unit + " × " + it.pack.per + " " + it.pack.sub : "" }); } }
+    out.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
+  }
+  return out;
+}
+function priceRange(q) {
+  const to = isDate(q.to) ? q.to : todayBkk();
+  let from = isDate(q.from) ? q.from : null;
+  if (!from) { const d = new Date(to + "T00:00:00Z"); d.setUTCMonth(d.getUTCMonth() - 6); from = d.toISOString().slice(0, 10); }
+  if (from > to) throw bad("ช่วงวันที่ไม่ถูกต้อง");
+  const lim = new Date(to + "T00:00:00Z"); lim.setUTCFullYear(lim.getUTCFullYear() - 3); if (from < lim.toISOString().slice(0, 10)) from = lim.toISOString().slice(0, 10);
+  return { from, to };
+}
+route("GET", B + "/stock/prices", async ctx => {
+  await needBranch(ctx, ["stock", "expense"], "view");
+  if (!(stockBoss(ctx) || can(ctx, "expense", "view"))) throw new HttpError(403, "ดูราคาวัตถุดิบได้เฉพาะผู้จัดการ/ผู้ดูรายจ่าย");
+  const { from, to } = priceRange(ctx.query);
+  return { from, to, points: await pricePoints([ctx.branch.id], from, to, ctx.query.exp === "1") };
+});
+route("GET", "/api/admin/stock/prices", async ctx => {
+  needAdmin(ctx);
+  const { from, to } = priceRange(ctx.query), biz = str(ctx.query.biz, 100);
+  const br = (await pool.query("SELECT id, code, name, color FROM branches WHERE active=TRUE" + (biz ? " AND business_id=$1" : "") + " ORDER BY sort_order, created_at", biz ? [biz] : [])).rows;
+  return { from, to, branches: br.map(b => ({ id: b.id, code: b.code || "", name: b.name, color: b.color || "" })), points: br.length ? await pricePoints(br.map(b => b.id), from, to, ctx.query.exp === "1") : [] };
+});
 /* ===== v3.5 ภาพรวมทุกสาขา: แจ้งเตือน / รออนุมัติ / รายการสั่งซื้อรวม ===== */
 route("GET", "/api/admin/attention", async ctx => {
   needAdmin(ctx);
@@ -3616,16 +3658,30 @@ function rangeOf(q) {
   if (from > to) [from, to] = [to, from];
   return { from, to };
 }
+// หน่วยแพ็ค (v3.6): ซื้อเป็นถุง/แพ็ค แต่คิดราคาตามหน่วยย่อย เช่น 2 ถุง × 3 กก. × 150 บาท/กก.
+// → บรรทัด = จำนวน 6 · หน่วย กก. · ราคา 150 (คำนวณจากแพ็คเสมอ) + เก็บรายละเอียดแพ็คไว้แสดง/ประวัติ
+function cleanPack(p) {
+  if (!p || typeof p !== "object") return null;
+  const unit = str(p.unit, 30), sub = str(p.sub, 30), n = r4(num(p.n, NaN)), per = r4(num(p.per, NaN)), price = r4(num(p.price, NaN));
+  if (!unit && !(n > 0)) return null;
+  if (!unit) throw bad("กรุณาใส่ชื่อหน่วยแพ็ค (เช่น ถุง)");
+  if (!(n > 0)) throw bad("จำนวน" + unit + "ต้องมากกว่า 0");
+  if (!(per > 0)) throw bad("ปริมาณต่อ" + unit + "ต้องมากกว่า 0");
+  if (!(price >= 0)) throw bad("ราคาต่อหน่วยย่อยไม่ถูกต้อง");
+  return { unit, n, per, sub, price };
+}
 function calcRecord(b, type) {
   const rawItems = Array.isArray(b.items) ? b.items.slice(0, 200) : [];
   const items = [];
   for (const it of rawItems) {
     const name = str(it.name, 200), category = str(it.category, 120);
-    const qty = r4(num(it.qty, 1)), price = r4(num(it.price, 0));
+    const pack = type !== "income" ? cleanPack(it.pack) : null;
+    const qty = pack ? r4(pack.n * pack.per) : r4(num(it.qty, 1)), price = pack ? pack.price : r4(num(it.price, 0));
     if (!name && !category && !price) continue;
     if (qty <= 0) throw bad("จำนวนต้องมากกว่า 0 (" + (name || category) + ")");
     if (price < 0) throw bad("ราคาต่อหน่วยต้องไม่ติดลบ");
-    const line = { name, category, qty, unit: str(it.unit, 30), price, amount: r2(qty * price) };
+    const line = { name, category, qty, unit: pack ? pack.sub : str(it.unit, 30), price, amount: r2(qty * price) };
+    if (pack) line.pack = pack;
     if (type !== "income" && it.stockItemId) line.stockItemId = str(it.stockItemId, 100);
     if (type !== "income" && it.shopId) line.shopId = str(it.shopId, 100);
     items.push(line);
@@ -3713,7 +3769,7 @@ async function applyRecordStock(ctx, recId, rec) {
       await pool.query(`INSERT INTO stock_moves (id,branch_id,item_id,move_date,kind,qty,unit_cost,amount,note,ref_record_id,created_by,created_at,in_unit,in_qty,in_price)
         VALUES ($1,$2,$3,$4,'in',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
         [uid(), ctx.branch.id, it.stockItemId, rec.date, bq, r4(amount / bq), amount, "ซื้อเข้า " + (rec.docNo || ""), recId, ctx.session.actor, now(),
-          uf.f !== 1 ? uf.unit : null, uf.f !== 1 ? it.qty : null, uf.f !== 1 ? r4(amount / it.qty) : null]);
+          it.pack ? it.pack.unit : uf.f !== 1 ? uf.unit : null, it.pack ? it.pack.n : uf.f !== 1 ? it.qty : null, it.pack ? r4(amount / it.pack.n) : uf.f !== 1 ? r4(amount / it.qty) : null]);
       touched.add(it.stockItemId);
     }
   }
@@ -4249,6 +4305,8 @@ async function createStockMoves(ctx, kind, date, note, rawLines, allowNegative) 
   for (const l of lines) {
     const it = (await pool.query("SELECT * FROM stock_items WHERE id=$1 AND branch_id=$2", [l.itemId, ctx.branch.id])).rows[0];
     if (!it) throw bad("ไม่พบสินค้า");
+    const pack = kind === "in" ? cleanPack(l.pack) : null;
+    if (pack) { l.qty = pack.n * pack.per; l.unit = pack.sub; l.unitCost = pack.price; }
     const uf = unitFactor(it, l.unit, true);
     const qIn = num(l.qty, NaN);
     if (kind === "count") { if (!isFinite(qIn) || qIn < 0) throw bad("ยอดที่นับได้ต้องเป็น 0 ขึ้นไป (" + it.name + ")"); }
@@ -4259,17 +4317,17 @@ async function createStockMoves(ctx, kind, date, note, rawLines, allowNegative) 
       need[it.id] = (need[it.id] || 0) + q;
       if (need[it.id] > Number(it.qty) + 1e-9 && !allowNegative) throw bad("\"" + it.name + "\" คงเหลือ " + r4(Number(it.qty)) + " " + (it.unit || "") + " ไม่พอ" + (kind === "out" ? "เบิก " : " ") + r4(need[it.id]) + " " + (it.unit || ""));
     }
-    prep.push({ it, uf, qIn: r4(qIn), q, price });
+    prep.push({ it, uf, qIn: r4(qIn), q, price, pack });
   }
   const ids = [];
   for (const p of prep) {
     const signed = kind === "in" ? p.q : (kind === "count" ? 0 : -p.q), id = uid(); ids.push(id);
     await pool.query(`INSERT INTO stock_moves (id,branch_id,item_id,move_date,kind,qty,counted,unit_cost,note,batch_id,created_by,created_at,status,approved_by,approved_at,in_unit,in_qty,in_price) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
       [id, ctx.branch.id, p.it.id, date, kind, signed, kind === "count" ? p.q : null, kind === "in" ? r4(p.price / p.uf.f) : null, note, batch, ctx.session.actor, now(),
-        approver ? "approved" : "pending", approver ? ctx.session.actor : null, approver ? now() : null, p.uf.f !== 1 ? p.uf.unit : null, p.uf.f !== 1 ? p.qIn : null, kind === "in" ? r4(p.price) : null]);
+        approver ? "approved" : "pending", approver ? ctx.session.actor : null, approver ? now() : null, p.pack ? p.pack.unit : p.uf.f !== 1 ? p.uf.unit : null, p.pack ? p.pack.n : p.uf.f !== 1 ? p.qIn : null, kind === "in" ? (p.pack ? r4(p.pack.per * p.pack.price) : r4(p.price)) : null]);
   }
   if (approver) for (const id of new Set(prep.map(p => p.it.id))) await recomputeItem(id);
-  const qtxt = p => p.qIn + " " + (p.uf.f !== 1 ? p.uf.unit + " (=" + p.q + " " + (p.it.unit || "") + ")" : (p.it.unit || ""));
+  const qtxt = p => (p.pack ? p.pack.n + " " + p.pack.unit + " × " + p.pack.per + " " + p.pack.sub + " = " : "") + p.qIn + " " + (p.uf.f !== 1 ? p.uf.unit + " (=" + p.q + " " + (p.it.unit || "") + ")" : (p.it.unit || ""));
   await logActivity(ctx, "stock_move", MOVE_KINDS[kind] + " " + prep.length + " รายการ: " + prep.slice(0, 5).map(p => p.it.name + " " + qtxt(p)).join(", ") + (approver ? "" : " (รออนุมัติ)"), ctx.branch.id);
   return { ok: true, pending: !approver, ids, batch };
 }
@@ -4651,11 +4709,12 @@ route("POST", B + "/shopping/receive", async ctx => {
     const r = (await pool.query("SELECT s.*, p.status AS po_status FROM shop_items s LEFT JOIN purchase_orders p ON p.id=s.po_id WHERE s.id=$1 AND s.branch_id=$2", [str(l.shopId, 100), ctx.branch.id])).rows[0];
     if (!r) throw bad("ไม่พบรายการ"); if (r.status !== "open") throw bad("\"" + r.name + "\" บันทึกซื้อไปแล้ว");
     if (r.po_status === "pending") throw bad("\"" + r.name + "\" ยังรออนุมัติ");
+    const pack = cleanPack(l.pack); if (pack) { l.qty = pack.n * pack.per; l.unit = pack.sub; l.price = pack.price; }
     const q = num(l.qty, NaN), pr = l.price === "" || l.price == null ? null : num(l.price, NaN);
     if (!(q > 0)) throw bad("กรุณาใส่จำนวนที่ซื้อ: " + r.name);
     if (pr != null && !(pr >= 0)) throw bad("ราคาไม่ถูกต้อง: " + r.name);
-    await pool.query("UPDATE shop_items SET status='bought', bought_qty=$1, bought_unit=$2, bought_price=$3, bought_by=$4, bought_at=$5, need_rec=TRUE, note=COALESCE(NULLIF($6,''), note) WHERE id=$7",
-      [r4(q), str(l.unit, 30) || r.unit, pr == null ? null : r4(pr), ctx.session.actor, now(), str(l.note, 300), r.id]);
+    await pool.query("UPDATE shop_items SET status='bought', bought_qty=$1, bought_unit=$2, bought_price=$3, bought_by=$4, bought_at=$5, need_rec=TRUE, note=COALESCE(NULLIF($6,''), note), bought_pack=$8 WHERE id=$7",
+      [r4(q), str(l.unit, 30) || r.unit, pr == null ? null : r4(pr), ctx.session.actor, now(), str(l.note, 300), r.id, pack ? JSON.stringify(pack) : null]);
     names.push(r.name + " " + r4(q) + " " + (str(l.unit, 30) || r.unit || "") + (pr != null ? " @" + pr : "")); if (r.po_id) pos.add(r.po_id);
   }
   for (const p of pos) await closePoIfDone(p);
@@ -4669,7 +4728,7 @@ route("GET", B + "/shopping/unrecorded", async ctx => {
   const { rows } = await pool.query(`SELECT s.*, p.po_no, i.unit AS item_unit FROM shop_items s LEFT JOIN purchase_orders p ON p.id=s.po_id LEFT JOIN stock_items i ON i.id=s.item_id
     WHERE s.branch_id=$1 AND s.need_rec AND s.record_id IS NULL ORDER BY s.bought_at DESC LIMIT 500`, [ctx.branch.id]);
   return { items: rows.map(r => ({ shopId: r.id, itemId: r.item_id || "", name: r.name, category: r.category || "", qty: Number(r.bought_qty) || Number(r.qty) || 1, unit: r.bought_unit || r.unit || "",
-    price: r.bought_price == null ? null : Number(r.bought_price), poNo: r.po_no || "", boughtBy: r.bought_by || "", boughtAt: Number(r.bought_at) || null, note: r.note || "" })) };
+    price: r.bought_price == null ? null : Number(r.bought_price), pack: (() => { try { return r.bought_pack ? JSON.parse(r.bought_pack) : null; } catch (e) { return null; } })(), poNo: r.po_no || "", boughtBy: r.bought_by || "", boughtAt: Number(r.bought_at) || null, note: r.note || "" })) };
 });
 route("POST", B + "/shopping/buy", async ctx => {
   await needBranch(ctx, "stock", "edit");
