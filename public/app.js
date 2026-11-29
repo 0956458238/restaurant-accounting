@@ -67,6 +67,7 @@ const IC = {
   back: '<path d="m15 18-6-6 6-6"/>', menu: '<path d="M3 6h18M3 12h18M3 18h18"/>', check: '<path d="M20 6 9 17l-5-5"/>',
   alert: '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
   clip: '<path d="m21.4 11-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/>',
+  star: '<path d="m12 2 3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z"/>',
   inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5.1 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.5-6.9A2 2 0 0 0 16.8 4H7.2a2 2 0 0 0-1.7 1.1z"/>',
   link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
   wallet: '<path d="M20 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-4a2 2 0 0 0 0 4h4v3a1 1 0 0 1-1 1H5a2 2 0 0 1-2-2V5"/><path d="M17 14h.01"/>',
@@ -169,13 +170,26 @@ h1{font-size:18px;margin:0}h2{font-size:15px;margin:0}table{width:100%;border-co
 th{background:#f4f6fa;font-weight:600;font-size:11.5px;color:#4a5567}.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}.muted{color:#7b8597}
 .head{display:flex;justify-content:space-between;gap:20px;border-bottom:2px solid #1f6feb;padding-bottom:10px;margin-bottom:14px}.logo{width:46px;height:46px;object-fit:contain}
 tfoot td{font-weight:600;background:#f8fafc}.sig{display:flex;justify-content:space-around;margin-top:46px;text-align:center}.sig div{width:40%;border-top:1px solid #4a5567;padding-top:6px}`;
+// พิมพ์ / บันทึก PDF — เปิดหน้าตัวอย่างก่อน แล้วกดปุ่มพิมพ์ (ใช้ได้ทั้งมือถือ iPhone/iPad/Android และคอม)
+// เนื้อหาอยู่ใน Shadow DOM เพื่อไม่ให้สไตล์ของเอกสารไปปนกับหน้าแอป
 function printHTML(title, html, extraCss) {
-  const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0"; document.body.appendChild(f);
-  const d = f.contentWindow.document;
-  d.open(); d.write(`<!DOCTYPE html><html lang="th"><head><meta charset="utf-8"><title>${esc(title)}</title><link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;600;700&display=swap" rel="stylesheet"><style>${PRINT_CSS}${extraCss || ""}</style></head><body>${html}</body></html>`); d.close();
-  const go2 = () => { try { f.contentWindow.focus(); f.contentWindow.print(); } catch (e) {} setTimeout(() => f.remove(), 60000); };
-  const fonts = f.contentWindow.document.fonts;
-  setTimeout(() => { if (fonts && fonts.ready) fonts.ready.then(() => setTimeout(go2, 150)); else go2(); }, 400);
+  const old = $("#print-ov"); if (old) old.remove();
+  let css = PRINT_CSS + (extraCss || "");
+  const pages = css.match(/@page[^{]*\{[^}]*\}/g) || []; css = css.replace(/@page[^{]*\{[^}]*\}/g, "");
+  css = css.replace(/(^|[{},\s])(html|body)(?=\s*[{,.:#\[\s])/g, "$1.pdoc");
+  const ov = document.createElement("div"); ov.id = "print-ov";
+  ov.innerHTML = `<div class="pv-bar"><b class="grow">${esc(title)}</b><button class="btn primary" data-pvp>${icon("print")} พิมพ์ / บันทึก PDF</button><button class="btn" data-pvc>${icon("x")} ปิด</button></div><div class="pv-hint">มือถือ: กด “พิมพ์ / บันทึก PDF” → เลือกเครื่องพิมพ์ หรือกดปุ่มแชร์ (⬆︎) → บันทึกเป็น PDF / ส่งต่อทาง LINE ได้</div><div class="pv-wrap"><div class="pv-paper"></div></div><style data-pvpage>${pages.join("")}</style>`;
+  document.body.appendChild(ov); document.body.classList.add("printing");
+  const root = $(".pv-paper", ov).attachShadow({ mode: "open" });
+  root.innerHTML = `<style>:host{display:block}${css}</style><div class="pdoc">${html}</div>`;
+  const prevTitle = document.title;
+  const close = () => { ov.remove(); document.body.classList.remove("printing"); document.title = prevTitle; window.removeEventListener("keydown", onKey); };
+  const onKey = e => { if (e.key === "Escape") close(); }; window.addEventListener("keydown", onKey);
+  $("[data-pvc]", ov).onclick = close;
+  $("[data-pvp]", ov).onclick = () => { document.title = title; window.print(); setTimeout(() => { document.title = prevTitle; }, 1500); };
+  // ย่อให้พอดีจอมือถือ (เฉพาะตอนดูบนจอ ไม่กระทบตอนพิมพ์)
+  const fit = () => { const p = $(".pv-paper", ov); if (!p) return; const w = ov.clientWidth - 24; p.style.zoom = w < 794 ? Math.max(0.35, w / 794) : ""; };
+  fit(); window.addEventListener("resize", fit, { once: true });
 }
 function fileToB64(file, maxDim) {
   return new Promise((res, rej) => {
@@ -1220,16 +1234,17 @@ async function stockShop(c, st, self) {
   const pos = d.pos, pend = pos.filter(p => p.status === "pending"), appr = pos.filter(p => p.status === "approved"), closed = pos.filter(p => !["pending", "approved"].includes(p.status));
   const catOf = x => x.category || NOCAT, order = listNames("stock_category");
   const sortCats = arr => [...new Set(arr.map(catOf))].sort((a, b) => { const ia = order.indexOf(a), ib = order.indexOf(b); return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib) || a.localeCompare(b, "th"); });
-  const defQty = x => { if (x.qty) return x.qty; if (x.kind === "auto") return Math.max(1, Math.ceil(x.minQty * 2 - x.left)); return 1; };
+  const defQty = x => { if (x.qty) return x.qty; if (!boss) return ""; if (x.kind === "auto") return Math.max(1, Math.ceil(x.minQty * 2 - x.left)); return 1; }; // พนักงาน: ช่องว่างให้ใส่จำนวนเอง
   const unitOfSel = x => st.selU[x.id] || x.unit || (itemOf(x) || {}).unit || "";
-  const estOf = x => { const it = itemOf(x); return it ? r2(it.avgCost * ufOf(it, unitOfSel(x))) : 0; };
+  const estOf = x => { const it = itemOf(x); return boss && it ? r2(it.avgCost * ufOf(it, unitOfSel(x))) : 0; };
   const info = x => { const it = itemOf(x);
     if (x.kind === "auto") return `<span class="chip warn plain">ใกล้หมด</span> เหลือ ${fmtQ(x.left)} ${esc(x.unit)} · จุดสั่งซื้อ ${fmtQ(x.minQty)}`;
     return (it ? `เหลือ ${fmtQ(it.qty)} ${esc(it.unit)}` : `<span class="muted">ของนอกสต็อก</span>`) + (x.note ? " · " + esc(x.note) : "") + ` · เพิ่มโดย ${esc(x.createdBy)}`; };
   const rowH = x => { const on = st.sel[x.id] != null, it = itemOf(x);
     return `<div class="sh-row ${on ? "on" : ""}" data-sr="${x.id}"><button type="button" class="sh-box ${on ? "sel" : ""}" data-pick="${x.id}" ${ed ? "" : "disabled"}>${on ? "✓" : ""}</button>
+      ${it && it.photoV ? `<span class="sh-img" data-pick3="${x.id}" style="background-image:url('${stockPhoto(it)}')"></span>` : `<span class="sh-img ph" data-pick3="${x.id}">${esc((x.name || "?").slice(0, 2))}</span>`}
       <div class="grow" data-pick2="${x.id}"><div class="sh-name">${esc(x.name)}</div><div class="small muted">${info(x)}</div>
-        ${on ? `<div class="sh-edit" data-noprop><div class="q-step"><button type="button" data-sdec>−</button><input inputmode="decimal" data-sq value="${st.sel[x.id]}"><button type="button" data-sinc>+</button></div>
+        ${on ? `<div class="sh-edit" data-noprop><div class="q-step"><button type="button" data-sdec>−</button><input inputmode="decimal" data-sq value="${st.sel[x.id]}" placeholder="จำนวน"><button type="button" data-sinc>+</button></div>
           ${it && (it.units || []).length ? unitSel(it, unitOfSel(x), "data-su") : `<span class="u-txt">${esc(unitOfSel(x) || "หน่วย")}</span>`}${estOf(x) ? `<span class="small muted" data-sest>≈ ${fmt(st.sel[x.id] * estOf(x))}</span>` : ""}</div>` : ""}</div>
       ${ed && x.kind === "row" && !on ? `<button type="button" class="btn ghost sm icon" data-shdel="${x.id}" title="ลบออกจากลิสต์">${icon("trash")}</button>` : ""}
       ${boss && !on ? `<button type="button" class="btn sm" data-buynow="${x.id}" title="ซื้อมาแล้ว → รับเข้าสต็อก">ซื้อแล้ว</button>` : ""}</div>`; };
@@ -1257,7 +1272,7 @@ async function stockShop(c, st, self) {
   const drawBar = () => { const bar = $("[data-pobar]", body); if (!bar) return; const ids = Object.keys(st.sel);
     bar.classList.toggle("hidden", !ids.length); const tot = ids.reduce((a, id) => a + num(st.sel[id]) * estOf(findO(id)), 0);
     $("[data-pon]", bar).textContent = "เลือก " + ids.length + " รายการ" + (tot ? " · ≈ " + baht(tot) : "");
-    $("[data-pol]", bar).textContent = ids.map(id => { const x = findO(id); return x.name + " " + fmtQ(st.sel[id]) + " " + unitOfSel(x); }).join(" · "); };
+    $("[data-pol]", bar).textContent = ids.map(id => { const x = findO(id); return x.name + " " + (num(st.sel[id]) > 0 ? fmtQ(st.sel[id]) + " " + unitOfSel(x) : "(ใส่จำนวน)"); }).join(" · "); };
   drawBar();
   $$("[data-poview]", body).forEach(b => { b.onclick = () => poModal(pos.find(p => p.id === b.dataset.poview), d, items, boss, rerender); });
   $$("[data-poap]", body).forEach(b => { b.onclick = () => withBtn(b, async () => { await bapi("POST", "/shopping/po/" + b.dataset.poap + "/approve"); toast("อนุมัติใบขอซื้อแล้ว"); rerender(); }).catch(() => {}); });
@@ -1272,11 +1287,12 @@ async function stockShop(c, st, self) {
   const toggle = id => { if (st.sel[id] != null) delete st.sel[id]; else st.sel[id] = defQty(findO(id)); redraw(); };
   $$("[data-pick]", body).forEach(b => { b.onclick = () => toggle(b.dataset.pick); });
   $$("[data-pick2]", body).forEach(b => { b.onclick = e => { if (e.target.closest("[data-noprop]")) return; toggle(b.dataset.pick2); }; });
+  $$("[data-pick3]", body).forEach(b => { b.onclick = () => toggle(b.dataset.pick3); });
   $$(".sh-row.on", body).forEach(r => { const id = r.dataset.sr, x = findO(id), inp = $("[data-sq]", r);
     const upd = () => { const e = $("[data-sest]", r); if (e) e.textContent = "≈ " + fmt(num(st.sel[id]) * estOf(x)); drawBar(); };
-    const set = v => { v = Math.max(0, Math.round(v * 1000) / 1000); if (!v) { delete st.sel[id]; redraw(); return; } st.sel[id] = v; inp.value = v; upd(); };
+    const set = v => { v = Math.max(0, Math.round(v * 1000) / 1000); if (!v) { if (!boss) { st.sel[id] = ""; inp.value = ""; upd(); return; } delete st.sel[id]; redraw(); return; } st.sel[id] = v; inp.value = v; upd(); };
     $("[data-sdec]", r).onclick = () => set(num(inp.value) - 1); $("[data-sinc]", r).onclick = () => set(num(inp.value) + 1);
-    inp.oninput = () => { const v = num(inp.value); if (v > 0) { st.sel[id] = v; upd(); } }; inp.onblur = () => { if (!(num(inp.value) > 0)) set(0); };
+    inp.oninput = () => { const v = num(inp.value); st.sel[id] = v > 0 ? v : ""; upd(); }; inp.onblur = () => { if (boss && !(num(inp.value) > 0)) set(0); };
     const su = $("[data-su]", r); if (su) su.onchange = () => { st.selU[id] = su.value; upd(); }; });
   const sa = $("[data-selall]", body); if (sa) sa.onclick = () => { open.forEach(x => { if (st.sel[x.id] == null) st.sel[x.id] = defQty(x); }); redraw(); };
   const sn = $("[data-selnone]", body); if (sn) sn.onclick = () => { st.sel = {}; redraw(); };
@@ -1285,6 +1301,8 @@ async function stockShop(c, st, self) {
   $("[data-shadd]", body).onclick = () => shopAddModal(items, open, rerender);
   $("[data-poclr]", body).onclick = () => { st.sel = {}; redraw(); };
   $("[data-pogo]", body).onclick = () => {
+    const miss = Object.keys(st.sel).filter(id => !(num(st.sel[id]) > 0));
+    if (miss.length) { toast("กรุณาใส่จำนวนที่ต้องการสั่ง: " + miss.map(id => findO(id).name).join(", "), "bad"); const r = $(`[data-sr="${miss[0]}"] [data-sq]`, body); if (r) r.focus(); return; }
     const ids = Object.keys(st.sel), tot = ids.reduce((a, id) => a + num(st.sel[id]) * estOf(findO(id)), 0);
     const m = openModal({ title: (boss ? "สร้างใบสั่งซื้อ " : "ยืนยันส่งขออนุมัติซื้อ ") + ids.length + " รายการ", body: `<div class="q-confirm">${ids.map(id => { const x = findO(id), e = estOf(x);
         return `<div class="cf-row"><div class="grow"><div class="bold">${esc(x.name)}</div><div class="small muted">${esc(catOf(x))}</div></div><div class="cf-q"><b>${fmtQ(st.sel[id])}</b> ${esc(unitOfSel(x))}${e ? `<div class="small muted">≈ ${fmt(st.sel[id] * e)}</div>` : ""}</div></div>`; }).join("")}</div>
@@ -1315,12 +1333,13 @@ function poModal(p, d, items, boss, after) {
     m.close(); shopBuyModal({ ...r, kind: "row", qty: l.qty, unit: l.unit }, r.itemId && items.find(i => i.id === r.itemId), after); }; });
 }
 function printPO(p, direct) {
+  const sp = !p.hidePrice;
   const go = () => { const html = companyHead("ใบขอซื้อ / ใบสั่งซื้อ (Purchase Order)", `เลขที่ <b>${esc(p.poNo)}</b><br>วันที่ ${thDate(p.date)}<br>สถานะ: ${PO_ST[p.status][0]}`) +
     `<p style="margin:0 0 10px"><b>สาขา:</b> ${esc(S.binfo.branch.name)} &nbsp; <b>ผู้ขอซื้อ:</b> ${esc(p.createdBy)}${p.note ? ` &nbsp; <b>หมายเหตุ:</b> ${esc(p.note)}` : ""}</p>
-    <table><thead><tr><th>#</th><th>รายการ</th><th>หมวด</th><th class="num">จำนวน</th><th>หน่วย</th><th class="num">ราคาประมาณ/หน่วย</th><th class="num">รวมประมาณ</th><th style="width:60px">✓</th></tr></thead><tbody>
-    ${p.lines.map((l, k) => `<tr><td>${k + 1}</td><td>${esc(l.name)}${l.note ? `<br><small>${esc(l.note)}</small>` : ""}</td><td>${esc(l.category || "")}</td><td class="num">${fmtQ(l.qty)}</td><td>${esc(l.unit)}${l.baseQty && l.baseUnit && l.baseUnit !== l.unit ? ` <small>(=${fmtQ(l.baseQty)} ${esc(l.baseUnit)})</small>` : ""}</td><td class="num">${l.price ? fmt(l.price) : "-"}</td><td class="num">${l.price ? fmt(l.qty * l.price) : "-"}</td><td></td></tr>`).join("")}</tbody>
-    <tfoot><tr><td colspan="6" class="num">รวมประมาณการ</td><td class="num">${fmt(p.total)}</td><td></td></tr></tfoot></table>
-    <p class="small" style="color:#666">* ราคาประมาณจากต้นทุนเฉลี่ยในสต็อก ราคาจริงบันทึกตอนรับของ</p>
+    <table><thead><tr><th>#</th><th>รายการ</th><th>หมวด</th><th class="num">จำนวน</th><th>หน่วย</th>${sp ? `<th class="num">ราคาประมาณ/หน่วย</th><th class="num">รวมประมาณ</th>` : ""}<th style="width:60px">✓</th></tr></thead><tbody>
+    ${p.lines.map((l, k) => `<tr><td>${k + 1}</td><td>${esc(l.name)}${l.note ? `<br><small>${esc(l.note)}</small>` : ""}</td><td>${esc(l.category || "")}</td><td class="num">${fmtQ(l.qty)}</td><td>${esc(l.unit)}${l.baseQty && l.baseUnit && l.baseUnit !== l.unit ? ` <small>(=${fmtQ(l.baseQty)} ${esc(l.baseUnit)})</small>` : ""}</td>${sp ? `<td class="num">${l.price ? fmt(l.price) : "-"}</td><td class="num">${l.price ? fmt(l.qty * l.price) : "-"}</td>` : ""}<td></td></tr>`).join("")}</tbody>
+    ${sp ? `<tfoot><tr><td colspan="6" class="num">รวมประมาณการ</td><td class="num">${fmt(p.total)}</td><td></td></tr></tfoot>` : ""}</table>
+    ${sp ? `<p class="small" style="color:#666">* ราคาประมาณจากต้นทุนเฉลี่ยในสต็อก ราคาจริงบันทึกตอนรับของ</p>` : ""}
     <div class="sig"><div>ผู้ขอซื้อ<br><small>${esc(p.createdBy)}</small></div><div>ผู้อนุมัติ<br><small>${p.status !== "pending" && p.status !== "rejected" ? esc(p.approvedBy) : ""}</small></div><div>ผู้รับของ</div></div>`;
     printHTML(p.poNo, html); };
   if (direct) return go();
@@ -1524,6 +1543,7 @@ function stockItemModal(item, after) {
     <label class="field"><span>หน่วยหลัก (หน่วยที่นับสต็อก)</span><input class="input" name="unit" value="${esc(item.unit)}" list="unit-dl2" placeholder="เช่น กก."><datalist id="unit-dl2">${listNames("unit").map(n => opt(n)).join("")}</datalist></label>
     <label class="field"><span>จุดสั่งซื้อ (แจ้งเตือนเมื่อเหลือไม่เกิน)</span><input class="input num" name="minQty" value="${esc(item.minQty || "")}" inputmode="decimal" placeholder="0 = ไม่แจ้งเตือน"></label>
     <label class="field"><span>หมายเหตุ</span><input class="input" name="note" value="${esc(item.note)}"></label>
+    ${isNew ? "" : `<label class="check" style="grid-column:1/-1"><input type="checkbox" data-noalert ${item.noAlert ? "checked" : ""}> หยุดแจ้งเตือนใกล้หมด / ยุติการเติม <span class="muted small">(ไม่ส่ง LINE สรุปตอนเย็น จนกว่าจะเติมของ)</span></label>`}
     <div class="units-ed" style="grid-column:1/-1"><div class="bold" style="font-size:13.5px">หน่วยอื่น (ไม่บังคับ) — เช่น ซื้อเป็นถุง / ลัง / แพ็ค</div>
       <div data-urows></div><button type="button" class="btn sm" data-uadd>${icon("plus")} เพิ่มหน่วย</button>
       <div class="field-hint" style="margin-top:6px">สต็อกนับเป็น <b>หน่วยหลัก</b> เสมอ · ตอนรับเข้า / เบิก / ตรวจนับ / ผูกรายจ่าย เลือกหน่วยไหนก็ได้ ระบบแปลงให้ และคิดต้นทุนต่อหน่วยหลักให้ถูกต้อง (เช่น 1 ถุง = 2 กก. ราคาถุงละ 62.50 → ต้นทุน 31.25 / กก.)</div></div>
@@ -1543,6 +1563,7 @@ function stockItemModal(item, after) {
   sv.onclick = () => withBtn(sv, async () => { const f = formData(m.el); const pv = getPhoto(); if (pv !== undefined) f.photo = pv;
     f.units = urows.filter(u => String(u.n || "").trim() || String(u.f || "").trim()).map(u => ({ n: String(u.n || "").trim(), f: num(u.f) }));
     f.minQty = num(f.minQty); f.openingQty = num(f.openingQty); f.openingCost = num(f.openingCost);
+    const na = $("[data-noalert]", m.el); delete f.noalert; if (na && na.checked !== !!item.noAlert) await bapi("PUT", "/stock/items/" + item.id + "/alert", { off: na.checked });
     if (f.category && !listNames("stock_category").includes(f.category)) { await bapi("POST", "/lists", { kind: "stock_category", name: f.category }); S.lists = (await bapi("GET", "/lists")).lists; }
     const r = isNew ? await bapi("POST", "/stock/items", f) : await bapi("PUT", "/stock/items/" + item.id, f);
     S.stockItems = null; toast(r.pending ? "บันทึกสินค้าแล้ว · ยอดยกมารออนุมัติ" : "บันทึกสินค้าแล้ว"); m.close(); after(); }).catch(() => {});
@@ -2096,6 +2117,10 @@ BRANCH_PAGES.approvals = { title: () => "รออนุมัติ", async ren
   if (r.approve.leave) html += `<div class="card" style="margin-bottom:14px"><div class="card-h"><h3 class="grow">${icon("calendar", "").replace("<svg", '<svg style="width:17px;height:17px;vertical-align:-3px"')} ขาด-ลา <span class="chip warn plain">${r.leaves.length}</span></h3></div>
     ${r.leaves.length ? r.leaves.map(x => `<div class="list-row"><div class="grow"><div class="bold">${esc(x.empName)} · <span class="chip ${LEAVE_CHIP[x.kind]} plain">${esc(x.kindTh)}</span></div><div class="muted small">${thDate(x.dateFrom)}${x.dateTo !== x.dateFrom ? " – " + thDate(x.dateTo) : ""} · ${x.kind === "late" ? x.minutes + " นาที" : fmtQ(x.days) + " วัน"} · หัก ${baht(x.deduct)}${x.reason ? " · " + esc(x.reason) : ""} · โดย ${esc(x.requestedBy)}</div></div>
       <button class="btn sm primary" data-aplv="${x.id}">อนุมัติ</button><button class="btn sm" data-rjlv="${x.id}">ไม่อนุมัติ</button></div>`).join("") : emptyBox("ไม่มีรายการลารออนุมัติ", "check")}</div>`;
+  if (r.approve.leave) html += `<div class="card" style="margin-bottom:14px"><div class="card-h"><h3 class="grow">${icon("clock", "").replace("<svg", '<svg style="width:17px;height:17px;vertical-align:-3px"')} โอที (OT) <span class="chip warn plain">${(r.ots || []).length}</span></h3></div>
+    <div class="muted small" style="padding:0 16px">ระบบส่งคำขออัตโนมัติเมื่อพนักงานลงเวลาออกเกินเวลางาน · อนุมัติแล้วจะถูกดึงเข้างวดเงินเดือน (ปุ่ม “ดึงข้อมูลอัตโนมัติ”)</div>
+    ${(r.ots || []).length ? r.ots.map(x => `<div class="list-row"><div class="grow"><div class="bold">${esc(x.empName)} · <span class="chip violet plain">OT ${otTxt(x.minutes)}</span></div><div class="muted small">${thDate(x.date)} · เข้า ${hhmm(x.inAt)} – ออก ${hhmm(x.outAt)} น.</div></div>
+      <button class="btn sm primary" data-apot="${x.id}">อนุมัติ</button><button class="btn sm" data-rjot="${x.id}">ไม่อนุมัติ</button></div>`).join("") : emptyBox("ไม่มีคำขอ OT รออนุมัติ", "check")}</div>`;
   if (r.approve.advance) html += `<div class="card" style="margin-bottom:14px"><div class="card-h"><h3 class="grow">${icon("cash", "").replace("<svg", '<svg style="width:17px;height:17px;vertical-align:-3px"')} เบิกเงินล่วงหน้า <span class="chip warn plain">${r.advances.length}</span></h3></div>
     ${r.advances.length ? r.advances.map(x => `<div class="list-row"><div class="grow"><div class="bold">${esc(x.empName)} · ${baht(x.amount)}</div><div class="muted small">${thDate(x.date)} · หักคืนงวด ${thMonth(x.deductPeriod)}${x.reason ? " · " + esc(x.reason) : ""} · โดย ${esc(x.requestedBy)}</div></div>
       <button class="btn sm primary" data-apadv="${x.id}">อนุมัติ</button><button class="btn sm" data-rjadv="${x.id}">ไม่อนุมัติ</button></div>`).join("") : emptyBox("ไม่มีคำขอเบิกเงินรออนุมัติ", "check")}</div>`;
@@ -2107,10 +2132,20 @@ BRANCH_PAGES.approvals = { title: () => "รออนุมัติ", async ren
   const rs = $("[data-rjst]", c); if (rs) rs.onclick = () => { const ids = picked(); if (!ids.length) return toast("ยังไม่ได้เลือกรายการ", "bad"); stockDecide(ids, false, after); };
   $$("[data-aplv]", c).forEach(b => { b.onclick = () => leaveApprove(r.leaves.find(x => x.id === b.dataset.aplv), after); });
   $$("[data-rjlv]", c).forEach(b => { b.onclick = async () => { const reason = await askReason("ไม่อนุมัติการลา"); if (!reason) return; try { await bapi("POST", "/leaves/" + b.dataset.rjlv + "/approve", { approve: false, reason }); toast("บันทึกแล้ว"); after(); } catch (e) { toast(e.message, "bad"); } }; });
+  $$("[data-apot]", c).forEach(b => { b.onclick = () => otApprove(r.ots.find(x => x.id === b.dataset.apot), after); });
+  $$("[data-rjot]", c).forEach(b => { b.onclick = async () => { const reason = await askReason("ไม่อนุมัติ OT"); if (!reason) return; try { await bapi("POST", "/ot/" + b.dataset.rjot + "/approve", { approve: false, reason }); toast("บันทึกแล้ว"); after(); } catch (e) { toast(e.message, "bad"); } }; });
   $$("[data-apadv]", c).forEach(b => { b.onclick = () => advanceApprove(r.advances.find(x => x.id === b.dataset.apadv), after); });
   $$("[data-rjadv]", c).forEach(b => { b.onclick = async () => { const reason = await askReason("ไม่อนุมัติการเบิกเงิน"); if (!reason) return; try { await bapi("POST", "/advances/" + b.dataset.rjadv + "/approve", { approve: false, reason }); toast("บันทึกแล้ว"); after(); } catch (e) { toast(e.message, "bad"); } }; });
 } };
 
+const otTxt = m => { m = Math.round(m); const h = Math.floor(m / 60), mm = m % 60; return (h ? h + " ชม. " : "") + (mm || !h ? mm + " นาที" : ""); };
+function otApprove(x, after) {
+  const md = openModal({ title: "อนุมัติ OT · " + esc(x.empName), body: `<div class="muted small" style="margin-bottom:10px">${thDate(x.date)} · เข้า ${hhmm(x.inAt)} – ออก ${hhmm(x.outAt)} น. · ระบบคำนวณ OT ได้ <b>${otTxt(x.minutes)}</b></div>
+    <label class="field"><span>จำนวนนาที OT ที่อนุมัติ (แก้ได้)</span><input class="input num" data-om inputmode="numeric" value="${x.minutes}"></label><div class="muted small" data-oh></div>`,
+    foot: `<button class="btn" data-close>ยกเลิก</button><button class="btn primary" data-ok>${icon("check")} อนุมัติ</button>` });
+  const inp = $("[data-om]", md.el), upd = () => { $("[data-oh]", md.el).textContent = "= " + otTxt(num(inp.value)) + " (" + (num(inp.value) / 60).toFixed(2) + " ชม.)"; }; inp.oninput = upd; upd();
+  const ok = $("[data-ok]", md.el); ok.onclick = () => withBtn(ok, async () => { await bapi("POST", "/ot/" + x.id + "/approve", { approve: true, minutes: num(inp.value) }); md.close(); toast("อนุมัติ OT แล้ว"); after(); }).catch(() => {});
+}
 /* ---------- งบการเงิน ---------- */
 BRANCH_PAGES.statements = { title: () => "งบการเงิน", state: { tab: "pl", date: "", inv: true }, async render(c) {
   const st = this.state, self = this; st.date = st.date || today();
@@ -2196,36 +2231,61 @@ BRANCH_PAGES.log = { title: () => "Log การใช้งาน", state: { ac
 async function renderCheckin(bid) {
   const app = $("#app");
   let info; try { info = await api("GET", "/api/checkin/" + bid); } catch (e) { app.innerHTML = `<div class="auth-wrap"><div class="auth-card"><div class="err-box">${esc(e.message)}</div></div></div>`; return; }
-  document.title = "เช็คอิน · " + info.branch.name;
+  document.title = "ลงเวลา · " + info.branch.name;
   let saved = {}; try { saved = JSON.parse(localStorage.getItem("ci_" + bid) || "{}"); } catch (e) {}
   const clock = () => new Date().toLocaleTimeString("th-TH", { timeZone: "Asia/Bangkok", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const endMin = (() => { const [h, m] = info.workStart.split(":").map(Number); return h * 60 + m + Math.round(info.workHours * 60); })();
   app.innerHTML = `<div class="auth-wrap ci"><div class="auth-card" style="max-width:420px">
     <div class="row">${bdotH(info.branch, `background:${esc(info.branch.color || "#1f6feb")}`)}<div class="grow"><div class="bold">${esc(info.branch.name)}</div><div class="muted small">${esc(info.company.name)} · ลงเวลาเข้า-ออกงาน</div></div></div>
-    <div class="ci-clock" data-clock>${clock()}</div><div class="muted small" style="text-align:center;margin-top:-6px">${thDate(today())} · เข้างาน ${esc(info.workStart)} น.</div>
-    ${!info.enabled ? `<div class="warn-box" style="margin-top:18px">สาขานี้ยังไม่เปิดระบบเช็คอิน — แจ้งผู้ดูแลระบบ</div>` : `
+    <div class="ci-clock" data-clock>${clock()}</div><div class="muted small" style="text-align:center;margin-top:-6px">${thDate(today())} · เวลางาน ${esc(info.workStart)}–${esc(info.workEnd)} น. (${info.workHours} ชม.)</div>
+    ${!info.enabled ? `<div class="warn-box" style="margin-top:18px">สาขานี้ยังไม่เปิดระบบลงเวลา — แจ้งผู้ดูแลระบบ</div>` : `
     <div data-err style="margin-top:14px"></div><div class="stack">
       <label class="field"><span>ชื่อของคุณ</span><select class="input" name="emp" style="height:46px;font-size:16px">${opt("", "— เลือกชื่อ —")}${info.employees.map(e => opt(e.id, e.name + (e.nickname ? " (" + e.nickname + ")" : "") + (e.hasPin ? "" : " · ยังไม่มี PIN"), e.id === saved.emp)).join("")}</select></label>
+      <div data-state></div>
       <label class="field"><span>PIN</span><input class="input" name="pin" type="password" inputmode="numeric" maxlength="6" autocomplete="off" style="height:46px;font-size:20px;letter-spacing:.4em;text-align:center" placeholder="••••"></label>
-      <div class="grid g2" style="grid-template-columns:1fr 1fr"><button class="btn primary ci-btn" data-act="in">${icon("income")} เช็คอิน</button><button class="btn ci-btn" data-act="out">${icon("logout")} เช็คเอาท์</button></div>
-      <button class="btn ghost sm" data-act="status">ดูเวลาของฉันวันนี้</button></div>
+      <button class="btn primary ci-btn ci-main" data-go>${icon("income")} ลงเวลาเข้า</button>
+      <button class="btn ghost sm" data-status>ดูเวลาของฉันวันนี้</button></div>
     <div data-result style="margin-top:14px"></div>
     <div class="field-hint" style="margin-top:14px;text-align:center">${icon("pin", "").replace("<svg", '<svg style="width:13px;height:13px;vertical-align:-2px"')} ต้องเปิด GPS / Location และอยู่ในระยะ ${fmt0(info.radius)} เมตรจากร้าน</div>`}
   </div></div>`;
-  const tick = setInterval(() => { const el = $("[data-clock]"); if (!el) return clearInterval(tick); el.textContent = clock(); }, 1000);
+  const nowMinBkk = () => { const d = new Date(Date.now() + 7 * 3600000); return d.getUTCHours() * 60 + d.getUTCMinutes(); };
+  const emp = () => info.employees.find(e => e.id === $("[name=emp]").value);
+  const drawState = () => { const e = emp(), box = $("[data-state]"), go = $("[data-go]"); if (!box) return;
+    const isIn = e && e.state === "in";
+    go.innerHTML = isIn ? `${icon("logout")} ลงเวลาออก` : `${icon("income")} ลงเวลาเข้า`; go.classList.toggle("ci-out", !!isIn);
+    if (!e) { box.innerHTML = ""; return; }
+    if (!isIn) { box.innerHTML = e.state === "out" ? `<div class="ci-st">ลงเวลาออกแล้วเมื่อ ${hhmm(e.lastAt)} น. · ถ้ากลับเข้างานอีกรอบ กด “ลงเวลาเข้า”</div>` : ""; return; }
+    const worked = Math.max(0, Math.round((Date.now() - e.lastAt) / 60000)), over = Math.min(worked - info.workHours * 60, nowMinBkk() - endMin);
+    box.innerHTML = `<div class="ci-st">🟢 เข้างานเมื่อ <b>${hhmm(e.lastAt)} น.</b> · ทำงานมาแล้ว <b>${otTxt(worked)}</b>${over > 0 ? `<div class="ci-ot">⏱ เกินเวลางานแล้ว <b>${otTxt(over)}</b><br><span class="small">เมื่อกดลงเวลาออก ระบบจะส่งคำขออนุมัติโอทีให้อัตโนมัติ — เจ้าของร้านหรือผู้จัดการเป็นผู้พิจารณา</span></div>` : ""}</div>`;
+  };
+  const tick = setInterval(() => { const el = $("[data-clock]"); if (!el) return clearInterval(tick); el.textContent = clock(); if (new Date().getSeconds() === 0) drawState(); }, 1000);
   if (!info.enabled) return;
+  $("[name=emp]").onchange = () => { $("[data-result]").innerHTML = ""; drawState(); }; drawState();
   const err = m => { $("[data-err]").innerHTML = m ? `<div class="err-box">${esc(m)}</div>` : ""; };
   const getPos = () => new Promise((res, rej) => { if (!navigator.geolocation) return rej(new Error("อุปกรณ์นี้ไม่รองรับ GPS"));
     navigator.geolocation.getCurrentPosition(p => res(p.coords), e => rej(new Error(e.code === 1 ? "กรุณาอนุญาตให้เว็บนี้ใช้ตำแหน่ง (Location) แล้วลองใหม่" : "อ่านตำแหน่งไม่ได้ — ลองออกไปที่โล่ง หรือเปิด GPS")), { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }); });
-  const showToday = r => { $("[data-result]").innerHTML = `<div class="card"><div class="card-b"><div class="bold" style="margin-bottom:6px">${esc(r.employee.name)} · วันนี้</div>${r.today.length ? r.today.map(x => `<div class="row small" style="justify-content:space-between;padding:3px 0"><span>${x.kind === "in" ? "🟢 เข้างาน" : "🔴 ออกงาน"}</span><b>${hhmm(x.at)} น.</b><span class="muted">${x.manual ? "บันทึกโดยหัวหน้า" : x.distance + " ม."}${x.lateMin ? ` · <span class="neg">สาย ${x.lateMin} นาที</span>` : ""}</span></div>`).join("") : `<div class="muted small">ยังไม่มีการลงเวลาวันนี้</div>`}</div></div>`; };
-  $$("[data-act]").forEach(b => { b.onclick = () => withBtn(b, async () => {
-    err(""); const emp = $("[name=emp]").value, pin = $("[name=pin]").value.trim(), action = b.dataset.act;
-    if (!emp) throw new Error("กรุณาเลือกชื่อของคุณ"); if (!pin) throw new Error("กรุณาใส่ PIN");
-    try { localStorage.setItem("ci_" + bid, JSON.stringify({ emp })); } catch (e) {}
+  const lateBox = l => l ? `<div class="ci-late">เดือนนี้มาสาย <b>${l.monthCount} ครั้ง</b> (รวม ${otTxt(l.monthMin)}) · ปีนี้ <b>${l.yearCount} ครั้ง</b> (รวม ${otTxt(l.yearMin)})</div>` : "";
+  const todayList = r => `<div class="ci-today">${r.today.map(x => `<div class="row small" style="justify-content:space-between;padding:3px 0"><span>${x.kind === "in" ? "🟢 เข้างาน" : "🔴 ออกงาน"}</span><b>${hhmm(x.at)} น.</b><span class="muted">${x.manual ? "บันทึกโดยหัวหน้า" : x.distance + " ม."}${x.lateMin ? ` · <span class="neg">สาย ${x.lateMin} นาที</span>` : ""}</span></div>`).join("") || `<div class="muted small">ยังไม่มีการลงเวลาวันนี้</div>`}</div>`;
+  const showResult = r => {
+    let head = "";
+    if (r.action === "in") head = `<div class="ci-res ok">✅ ลงเวลาเข้า <b>${hhmm(r.at)} น.</b></div>${r.lateMin ? `<div class="ci-res bad">⏰ มาสาย <b>${otTxt(r.lateMin)}</b></div>${lateBox(r.late)}` : `<div class="small muted">ตรงเวลา 👍</div>`}`;
+    else if (r.action === "out") { const w = r.work || {};
+      head = `<div class="ci-res ok">👋 ลงเวลาออก <b>${hhmm(r.at)} น.</b> · ทำงาน ${otTxt(w.workedMin || 0)}</div>${w.otMin > 0 ? `<div class="ci-ot">⏱ เกินเวลางาน <b>${otTxt(w.otMin)}</b><br>${w.otRequested ? "ระบบส่ง<b>คำขออนุมัติโอที</b>ให้แล้ว — เจ้าของร้านหรือผู้จัดการจะเป็นผู้พิจารณา" : `<span class="small">น้อยกว่าเกณฑ์ขั้นต่ำ ${w.otMinRule} นาที จึงไม่ส่งขอโอที</span>`}</div>` : ""}`; }
+    else head = r.late && r.late.monthCount ? lateBox(r.late) : "";
+    $("[data-result]").innerHTML = `<div class="card"><div class="card-b"><div class="bold" style="margin-bottom:6px">${esc(r.employee.name)} · วันนี้</div>${head}${todayList(r)}</div></div>`;
+  };
+  const run = (btn, action) => withBtn(btn, async () => {
+    err(""); const id = $("[name=emp]").value, pin = $("[name=pin]").value.trim();
+    if (!id) throw new Error("กรุณาเลือกชื่อของคุณ"); if (!pin) throw new Error("กรุณาใส่ PIN");
+    try { localStorage.setItem("ci_" + bid, JSON.stringify({ emp: id })); } catch (e) {}
     let pos = {}; if (action !== "status") { const c = await getPos(); pos = { lat: c.latitude, lng: c.longitude, accuracy: c.accuracy }; }
-    const r = await api("POST", "/api/checkin/" + bid, { employeeId: emp, pin, action, ...pos }, { noRedirect: true });
-    if (action !== "status") toast((action === "in" ? "เช็คอินสำเร็จ " : "เช็คเอาท์สำเร็จ ") + hhmm(r.at) + " น." + (r.lateMin ? " · สาย " + r.lateMin + " นาที" : ""));
-    $("[name=pin]").value = ""; showToday(r);
-  }).catch(e => err(e.message)); });
+    const r = await api("POST", "/api/checkin/" + bid, { employeeId: id, pin, action, ...pos }, { noRedirect: true });
+    const e = emp(); if (e && r.today.length) { const last = r.today[r.today.length - 1]; e.state = last.kind; e.lastAt = last.at; }
+    if (action !== "status") toast((r.action === "in" ? "ลงเวลาเข้าแล้ว " : "ลงเวลาออกแล้ว ") + hhmm(r.at) + " น.");
+    $("[name=pin]").value = ""; showResult(r);
+  }).then(() => drawState()).catch(e => err(e.message));
+  $("[data-go]").onclick = e => run(e.currentTarget, "auto");
+  $("[data-status]").onclick = e => run(e.currentTarget, "status");
 }
 
 /* ---------- บัตรเครดิต ---------- */
@@ -2393,7 +2453,7 @@ function adminNav() {
   const a = "#/admin/";
   return [{ key: "overview", label: "ภาพรวมทุกสาขา", icon: "dashboard", href: a + "overview" }, { sec: "จัดการ" }, { key: "businesses", label: "ธุรกิจ", icon: "building", href: a + "businesses" }, { key: "branches", label: "จัดการสาขา", icon: "building", href: a + "branches" },
     { key: "lists", label: "หมวด & ช่องทาง", icon: "settings", href: a + "lists" }, { key: "settings", label: "ตั้งค่าบริษัท & ระบบ", icon: "shield", href: a + "settings" },
-    { key: "users", label: "ผู้ใช้งาน & สิทธิ์", icon: "userKey", href: a + "users" }, { key: "admins", label: "ผู้ดูแลระบบ", icon: "users", href: a + "admins" },
+    { key: "users", label: "ผู้ใช้งาน & สิทธิ์", icon: "userKey", href: a + "users" }, { key: "admins", label: "ผู้ดูแลระบบ", icon: "users", href: a + "admins" }, { key: "line", label: "แจ้งเตือน LINE", icon: "info", href: a + "line" },
     { sec: "ระบบ" }, { key: "activity", label: "Log การใช้งาน", icon: "history", href: a + "activity" },
     { key: "backup", label: "สำรองข้อมูล", icon: "database", href: a + "backup" }, { key: "account", label: "เปลี่ยนรหัสผ่านของฉัน", icon: "key", href: a + "account" }];
 }
@@ -2657,24 +2717,26 @@ BRANCH_PAGES.posorders = { title: () => "ออเดอร์ / คิว", nav
   const boot = await posBoot();
   st.date = st.date || today();
   c.innerHTML = `<div class="page-head"><div class="grow"><h2>${PT("orders")}</h2></div>${posLangBar()}</div>
-    <div class="row wrap" style="margin-bottom:12px"><div class="seg" data-otab>${[["pending", "รอยืนยันรับเงิน"], ["paid", PT("waiting")], ["prepared", PT("ready")], ["", PT("allDay")]].map(([k, l]) => `<button data-ot="${k}" class="${st.tab === k ? "on" : ""}">${l} <span data-on="${k}"></span></button>`).join("")}</div>
-      <input type="date" class="input" style="width:auto" data-odate value="${st.date}"><span class="muted small grow" data-oupd></span></div>
+    <div class="row wrap" style="margin-bottom:12px"><div class="seg" data-otab>${[["pending", "รอยืนยัน"], ["paid", PT("waiting")], ["prepared", PT("ready")], ["", PT("allDay")]].map(([k, l]) => `<button data-ot="${k}" class="${st.tab === k ? "on" : ""}">${l} <span data-on="${k}"></span></button>`).join("")}</div>
+      <input type="date" class="input" style="width:auto" data-odate value="${st.date}"><label class="check small"><input type="checkbox" data-oonl> เฉพาะสั่งออนไลน์</label><span class="muted small grow" data-oupd></span></div>
     <div class="pos-orders" data-olist></div>`;
   const draw = async () => {
-    let o; try { o = (await bapi("GET", "/pos/orders?from=" + st.date + "&to=" + st.date)).orders.filter(x => x.source !== "group"); } catch (e) { posStopTimers(); return; }
+    let o, G = {}; try { const rr = await bapi("GET", "/pos/orders?online=1&from=" + st.date + "&to=" + st.date); o = rr.orders; G = rr.groups || {}; } catch (e) { posStopTimers(); return; }
+    const onl = $("[data-oonl]", c); if (onl && onl.checked) o = o.filter(x => x.source !== "pos");
     if (!document.body.contains(c) || location.hash.indexOf("/posorders") < 0) { posStopTimers(); return; }
     const cnt = k => o.filter(x => !k || x.status === k).length;
     ["pending", "paid", "prepared", ""].forEach(k => { const e = $(`[data-on="${k}"]`, c); if (e) e.textContent = cnt(k) ? "(" + cnt(k) + ")" : ""; });
     const pb = $('[data-ot="pending"]', c); if (pb) { pb.hidden = !cnt("pending") && st.tab !== "pending"; pb.classList.toggle("blink", !!cnt("pending")); }
     const list = o.filter(x => !st.tab || x.status === st.tab).sort((a, b) => ["paid", "pending"].includes(st.tab) ? a.createdAt - b.createdAt : b.createdAt - a.createdAt);
-    const ST = { pending: ["รอยืนยันรับเงิน", "info"], paid: [PT("waiting"), "warn"], prepared: [PT("ready"), "good"], cancelled: [PT("cancelled"), "bad"], refunded: [PT("refunded"), "violet"], rejected: ["ไม่รับ (เงินไม่เข้า)", "bad"] };
+    const ST = { pending: ["รอยืนยัน", "info"], paid: [PT("waiting"), "warn"], prepared: [PT("ready"), "good"], cancelled: [PT("cancelled"), "bad"], refunded: [PT("refunded"), "violet"], rejected: ["ไม่รับ (เงินไม่เข้า)", "bad"] };
     $("[data-olist]", c).innerHTML = list.length ? list.map(x => { const d = new Date(x.createdAt);
-      return `<div class="po-ord ${x.status}"><div class="pod-top"><div class="pod-q">${esc(x.queueNo)}</div><div class="grow"><span class="chip ${(ST[x.status] || ["", ""])[1]}">${(ST[x.status] || [x.status])[0]}</span>${x.source === "self" ? ` <span class="chip plain">📱 ลูกค้าสั่งเอง${x.custName ? " · " + esc(x.custName) : ""}</span>` : ""}<div class="small muted">${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")} · ${esc(x.createdBy)}</div></div><div class="pod-amt">฿${fmt(x.total)}<div class="small muted">${esc(x.payChannel)}</div></div></div>
+      const g = x.groupId ? G[x.groupId] : null;
+      return `<div class="po-ord ${x.status} ${x.source !== "pos" ? "online" : ""}">${x.source !== "pos" ? `<div class="pod-online">${x.source === "group" ? `🛵 สั่งออนไลน์ · ${g ? esc(gTitle(g)) + " · " + (g.fulfil === "delivery" ? "ร้านจัดส่ง" : "มารับเอง") + " · " + (g.asap ? "⚡ ด่วน" : thDate(g.date, true) + (g.time ? " " + esc(g.time) : "")) : ""}` : "📱 ลูกค้าสั่งเองที่โต๊ะ"}</div>` : ""}<div class="pod-top"><div class="pod-q">${x.source === "group" ? `<span class="pod-name">${esc(x.custName)}</span>` : esc(x.queueNo)}</div><div class="grow"><span class="chip ${(ST[x.status] || ["", ""])[1]}">${(ST[x.status] || [x.status])[0]}</span>${x.source === "self" && x.custName ? ` <span class="chip plain">${esc(x.custName)}</span>` : ""}${x.source === "group" && x.custPhone ? ` <a class="small" href="tel:${esc(x.custPhone)}">${esc(x.custPhone)}</a>` : ""}<div class="small muted">${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")} · ${esc(x.createdBy)}</div></div><div class="pod-amt">฿${fmt(x.total)}<div class="small muted">${esc(x.payChannel)}</div></div></div>
         <div class="pod-items">${x.items.map(i => `<div><b>${i.qty}×</b> ${esc(posName(boot.menu.find(mm => mm.id === i.menuId) || i))}${i.type ? ` <span class="muted">(${esc(i.type)})</span>` : ""}${(i.addons || []).map(a => ` <span class="chip plain">+${esc(a.name)}×${a.qty}</span>`).join("")}${i.note ? `<div class="pod-note">📝 ${esc(i.note)}</div>` : ""}</div>`).join("")}${x.note ? `<div class="pod-note">📝 ${esc(x.note)}</div>` : ""}</div>
         ${x.refund ? `<div class="small neg">คืนเงิน ฿${fmt(x.refund)} — ${esc(x.cancelReason)}</div>` : ""}
-        ${x.status === "pending" ? `<div class="info-box" style="margin:6px 0">เช็กในแอปธนาคารว่ามีเงินเข้า <b>฿${fmt(x.total)}</b> แล้วกดยืนยัน — ลูกค้าจะเห็นสถานะในมือถือทันที</div>` : ""}${x.status === "rejected" ? `<div class="small neg">ไม่รับออเดอร์: ${esc(x.cancelReason)}</div>` : ""}
-        <div class="pod-acts">${x.status === "pending" && boot.canSell ? `<button class="btn primary" data-over="${x.id}">${icon("check")} ยืนยันรับเงินแล้ว</button><button class="btn sm ghost danger-t" data-orej="${x.id}">เงินไม่เข้า / ไม่รับ</button>` : ""}${x.status === "paid" && boot.canSell ? `<button class="btn primary" data-oprep="${x.id}">${icon("check")} ${PT("done")}</button>` : ""}${x.status === "prepared" && boot.canSell ? `<button class="btn sm ghost" data-ounprep="${x.id}">${PT("undo")}</button>` : ""}
-          <button class="btn sm" data-oprint="${x.id}">${icon("print")}</button>${x.hasSlip ? `<button class="btn sm" data-oslip="${x.id}">${icon("image")} สลิป</button>` : ""}${["paid", "prepared", "refunded"].includes(x.status) && boot.canSell ? `<button class="btn sm ghost danger-t" data-ocancel="${x.id}">${PT("cancel")}</button>` : ""}</div></div>`; }).join("")
+        ${x.status === "pending" ? `<div class="info-box" style="margin:6px 0">${x.hasSlip ? `<img class="g-slip" style="float:right;margin-left:8px" data-oslip="${x.id}" src="${authUrl("/pos/orders/" + x.id + "/slip")}">ตรวจสลิปและเช็กในแอปธนาคาร` : "เช็กในแอปธนาคาร"}ว่ามีเงินเข้า <b>฿${fmt(x.total)}</b> แล้วกด “ยืนยันรับออเดอร์” — ลูกค้าจะเห็นสถานะในมือถือทันที<div style="clear:both"></div></div>` : ""}${x.status === "rejected" ? `<div class="small neg">ไม่รับออเดอร์: ${esc(x.cancelReason)}</div>` : ""}
+        <div class="pod-acts">${x.status === "pending" && boot.canSell ? `<button class="btn primary" data-over="${x.id}">${icon("check")} ยืนยันรับออเดอร์</button><button class="btn sm ghost danger-t" data-orej="${x.id}">เงินไม่เข้า / ไม่รับ</button>` : ""}${x.status === "paid" && boot.canSell ? `<button class="btn primary" data-oprep="${x.id}">${icon("check")} ${PT("done")}</button>` : ""}${x.status === "prepared" && boot.canSell ? `<button class="btn sm ghost" data-ounprep="${x.id}">${PT("undo")}</button>` : ""}
+          <button class="btn sm" data-oprint="${x.id}">${icon("print")}</button>${x.hasSlip && x.status !== "pending" ? `<button class="btn sm" data-oslip="${x.id}">${icon("image")} สลิป</button>` : ""}${g ? `<a class="btn sm" href="#/b/${S.bid}/posonline">ลิงก์กลุ่ม</a>` : ""}${["paid", "prepared", "refunded"].includes(x.status) && boot.canSell ? `<button class="btn sm ghost danger-t" data-ocancel="${x.id}">${PT("cancel")}</button>` : ""}</div></div>`; }).join("")
       : emptyBox(PT("noOrders"), "list");
     $("[data-oupd]", c).textContent = "อัปเดต " + new Date().toLocaleTimeString("th-TH", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
     const act = (id, path, okMsg) => withBtn($(`[data-${path}="${id}"]`, c) || document.createElement("button"), async () => { await bapi("POST", "/pos/orders/" + id + "/" + (path === "oprep" ? "prepared" : "unprepare")); toast(okMsg); draw(); }).catch(() => {});
@@ -2683,11 +2745,12 @@ BRANCH_PAGES.posorders = { title: () => "ออเดอร์ / คิว", nav
     $$("[data-oprint]", c).forEach(b => { b.onclick = () => posReceipt(o.find(x => x.id === b.dataset.oprint), boot); });
     $$("[data-oslip]", c).forEach(b => { b.onclick = () => lightbox([{ url: authUrl("/pos/orders/" + b.dataset.oslip + "/slip"), name: "สลิป" }], 0); });
     $$("[data-ocancel]", c).forEach(b => { b.onclick = () => posCancelModal(o.find(x => x.id === b.dataset.ocancel), draw); });
-    $$("[data-over]", c).forEach(b => { b.onclick = () => withBtn(b, async () => { await bapi("POST", "/pos/orders/" + b.dataset.over + "/verify"); toast("ยืนยันรับเงินแล้ว — ออเดอร์เข้าคิวรอทำ"); draw(); }).catch(() => {}); });
+    $$("[data-over]", c).forEach(b => { b.onclick = () => withBtn(b, async () => { await bapi("POST", "/pos/orders/" + b.dataset.over + "/verify"); toast("ยืนยันรับออเดอร์แล้ว — เข้าคิวรอทำ"); draw(); }).catch(() => {}); });
     $$("[data-orej]", c).forEach(b => { b.onclick = () => posRejectModal(o.find(x => x.id === b.dataset.orej), draw); });
   };
   $$("[data-ot]", c).forEach(b => { b.onclick = () => { st.tab = b.dataset.ot; $$("[data-ot]", c).forEach(x => x.classList.toggle("on", x === b)); draw(); }; });
   $("[data-odate]", c).onchange = e => { st.date = e.target.value || today(); draw(); };
+  $("[data-oonl]", c).onchange = () => draw();
   bindPosLang(c, () => self.render(c));
   await draw();
   S.posTimer = setInterval(() => { if (!$(".modal-bg")) draw(); }, 8000);
@@ -2756,10 +2819,11 @@ BRANCH_PAGES.posonline = { title: () => "สั่งออนไลน์ / ก
   const st = this.state, self = this; posStopTimers();
   const boot = await posBoot(true), cfg = boot.config, rr = () => self.render(c);
   c.innerHTML = `<div class="page-head"><div class="grow"><h2>สั่งออนไลน์ / กลุ่ม</h2><div class="muted small">ลิงก์ให้ลูกค้าสั่งเอง · ลิงก์สั่งกลุ่มนอกร้าน (แต่ละคนจ่ายของตัวเอง + แนบสลิป)</div></div>${st.tab === "groups" && boot.canSell ? `<button class="btn primary" data-gnew>${icon("plus")} สร้างรอบสั่ง</button>` : ""}</div>
-    <div class="tabs"><button data-gt="groups" class="${st.tab === "groups" ? "on" : ""}">ลิงก์กลุ่ม / นอกร้าน</button><button data-gt="links" class="${st.tab === "links" ? "on" : ""}">ลิงก์ & ตั้งค่า</button></div><div data-gb></div>`;
+    <div class="tabs"><button data-gt="groups" class="${st.tab === "groups" ? "on" : ""}">ลิงก์กลุ่ม / นอกร้าน</button><button data-gt="reviews" class="${st.tab === "reviews" ? "on" : ""}">รีวิวจากลูกค้า</button><button data-gt="links" class="${st.tab === "links" ? "on" : ""}">ลิงก์ & ตั้งค่า</button></div><div data-gb></div>`;
   $$("[data-gt]", c).forEach(b => { b.onclick = () => { st.tab = b.dataset.gt; rr(); }; });
   const body = $("[data-gb]", c);
   if (st.tab === "links") return posOnlineLinks(body, boot, rr);
+  if (st.tab === "reviews") return posReviews(body);
   const gn = $("[data-gnew]", c); if (gn) gn.onclick = () => posRoundModal(boot, rr);
   if (!cfg.onlineOrder) body.insertAdjacentHTML("beforeend", `<div class="info-box warn-box" style="margin-bottom:12px">ลิงก์สั่งออนไลน์/สั่งกลุ่มยังปิดอยู่ — เปิดได้ที่แท็บ “ลิงก์ & ตั้งค่า”${boot.canAdmin ? "" : " (ผู้ดูแล POS)"} · รอบสั่งที่ร้านสร้างเองยังใช้ได้</div>`);
   body.insertAdjacentHTML("beforeend", `<div class="seg" style="margin-bottom:12px">${[["active", "กำลังดำเนินการ"], ["done", "จบแล้ว"], ["cancelled", "ยกเลิก"]].map(([k, l]) => `<button data-gs="${k}" class="${st.show === k ? "on" : ""}">${l}</button>`).join("")}</div><div data-glist><div class="muted">กำลังโหลด…</div></div>`);
@@ -2768,7 +2832,7 @@ BRANCH_PAGES.posonline = { title: () => "สั่งออนไลน์ / ก
     let gs; try { gs = (await bapi("GET", "/pos/groups?status=" + st.show)).groups; } catch (e) { posStopTimers(); return; }
     const box = $("[data-glist]", body); if (!box || !document.body.contains(box)) { posStopTimers(); return; }
     box.innerHTML = gs.length ? `<div class="g-grid">${gs.map(g => `<div class="card g-card ${g.status}" data-gopen="${g.id}"><div class="row"><div class="grow"><div class="bold">${esc(gTitle(g))}</div><div class="small muted">${g.kind === "shop" ? "รอบที่ร้านสร้าง" : "ลูกค้าเปิดกลุ่ม · " + esc(g.hostPhone)}</div></div><span class="chip ${(GSTAT[g.status] || ["", ""])[1]}">${gStatLabel(g)}</span></div>
-      <div class="g-meta"><span>${g.fulfil === "delivery" ? "🛵 จัดส่ง" : "🏪 มารับเอง"}</span><span>📅 ${thDate(g.date, true)}${g.time ? " " + esc(g.time) : ""}</span></div>
+      <div class="g-meta"><span>${g.fulfil === "delivery" ? "🛵 จัดส่ง" : "🏪 มารับเอง"}</span><span>${g.asap ? `<b class="warn-t">⚡ สั่งตอนนี้</b> ${thDate(g.date, true)}` : "📅 " + thDate(g.date, true) + (g.time ? " " + esc(g.time) : "")}</span></div>
       <div class="row" style="margin-top:8px"><div class="grow small">${g.count} ออเดอร์${g.pending ? ` · <b class="warn-t">รอตรวจสลิป ${g.pending}</b>` : ""}</div><b>฿${fmt(g.total)}</b></div></div>`).join("")}</div>`
       : emptyBox(st.show === "active" ? "ยังไม่มีลิงก์กลุ่มที่กำลังดำเนินการ — ลูกค้าเปิดกลุ่มได้จากลิงก์สั่งออนไลน์ หรือกด “สร้างรอบสั่ง”" : "ไม่มีรายการ", "list");
     $$("[data-gopen]", box).forEach(b => { b.onclick = () => posGroupModal(b.dataset.gopen, boot, draw); });
@@ -2776,6 +2840,14 @@ BRANCH_PAGES.posonline = { title: () => "สั่งออนไลน์ / ก
   await draw();
   if (st.show === "active") S.posTimer = setInterval(() => { if (!$(".modal-bg")) draw(); }, 15000);
 } };
+const starTxt = n => "★".repeat(n) + "☆".repeat(5 - n);
+async function posReviews(body) {
+  const d = await bapi("GET", "/pos/reviews");
+  body.innerHTML = d.count ? `<div class="card" style="padding:16px;margin-bottom:12px"><div class="rv-sum"><div class="rv-avg"><b>${d.avg.toFixed(1)}</b><span class="rv-stars">${starTxt(Math.round(d.avg))}</span><span class="muted small">${d.count} รีวิว</span></div>
+      <div class="rv-dist">${[5, 4, 3, 2, 1].map(k => `<div><span>${k}★</span><i><em style="width:${d.count ? d.dist[k - 1] / d.count * 100 : 0}%"></em></i><span class="muted">${d.dist[k - 1]}</span></div>`).join("")}</div></div></div>
+    <div class="rv-list">${d.reviews.map(r => `<div class="card rv-item"><div class="row"><span class="rv-stars">${starTxt(r.rating)}</span><span class="grow"></span><span class="chip plain">${r.source === "group" ? "ลิงก์กลุ่ม" : "สั่งเองในร้าน"}</span></div>${r.comment ? `<div class="rv-c">${esc(r.comment)}</div>` : ""}<div class="small muted">${esc(r.name || "ไม่ระบุชื่อ")} · ${thDateTime(r.createdAt)}</div></div>`).join("")}</div>`
+    : emptyBox("ยังไม่มีรีวิว — ลูกค้าจะเห็นช่องให้คะแนนหลังจบงานลิงก์กลุ่ม หรือหลังรับอาหารจากการสั่งเอง (ไม่บังคับ)", "star");
+}
 async function posOnlineLinks(body, boot, rr) {
   const cfg = boot.config, ed = boot.canAdmin, self = pubBase() + "/order/" + cfg.orderKey, online = pubBase() + "/online/" + cfg.orderKey;
   body.innerHTML = `<div class="dash-grid even"><div class="card"><div class="card-h"><h3>📱 ลิงก์สั่งเอง (ลูกค้าในร้าน)</h3></div><div class="card-b">
@@ -2823,7 +2895,7 @@ async function posGroupModal(id, boot, after, justCreated) {
   const can = boot.canSell;
   const m = openModal({ title: esc(gTitle(g)), size: "lg", body: `${justCreated ? `<div class="info-box ok" style="margin-bottom:12px">สร้างลิงก์แล้ว — ส่งลิงก์นี้ให้ลูกค้า/กลุ่มไลน์ได้เลย</div>` : ""}
     <div class="g-status"><span class="chip ${(GSTAT[g.status] || ["", ""])[1]}">${gStatLabel(g)}</span>${g.doneBy ? ` <span class="small muted">โดย ${esc(g.doneBy)}</span>` : ""}${g.cancelReason ? ` <span class="small neg">${esc(g.cancelReason)}</span>` : ""}</div>
-    <div class="g-info"><div><span>รับของ</span><b>${g.fulfil === "delivery" ? "🛵 ร้านจัดส่ง (ค่าส่งเก็บปลายทางกับแมส)" : "🏪 มารับเองที่ร้าน"}</b></div><div><span>วันที่</span><b>${thDate(g.date)}${g.time ? " เวลา " + esc(g.time) : ""}</b></div>
+    <div class="g-info"><div><span>รับของ</span><b>${g.fulfil === "delivery" ? "🛵 ร้านจัดส่ง (ค่าส่งเก็บปลายทางกับแมส)" : "🏪 มารับเองที่ร้าน"}</b></div><div><span>วันที่</span><b>${gWhen(g)}</b></div>
       ${g.hostName ? `<div><span>ผู้เปิดกลุ่ม/ผู้รับ</span><b>${esc(g.hostName)}${g.hostPhone ? ` · <a href="tel:${esc(g.hostPhone)}">${esc(g.hostPhone)}</a>` : ""}</b></div>` : ""}
       ${g.address ? `<div><span>ที่อยู่</span><b>${esc(g.address)}</b></div>` : ""}${g.lat != null ? `<div><span>พิกัด</span><b><a href="${mapsLink(g.lat, g.lng)}" target="_blank">📍 เปิดใน Google Maps</a></b></div>` : ""}${g.note ? `<div><span>หมายเหตุ</span><b>${esc(g.note)}</b></div>` : ""}</div>
     <div class="row wrap" style="margin:10px 0"><input class="input grow" readonly value="${esc(url)}" style="min-width:200px"><button class="btn sm" data-gcp>${icon("copy")} คัดลอก/แชร์</button><a class="btn sm" target="_blank" href="${esc(lineShare(url, "สั่งอาหารด้วยกัน: " + gTitle(g)))}">ส่งเข้า LINE</a><a class="btn sm" href="${esc(url)}" target="_blank">${icon("link")} เปิดดู</a></div>
@@ -2832,8 +2904,9 @@ async function posGroupModal(id, boot, after, justCreated) {
         <div class="small">${o.items.map(i => `${i.qty}× ${esc(i.name)}${i.type ? " (" + esc(i.type) + ")" : ""}${(i.addons || []).map(a => " +" + esc(a.name) + "×" + a.qty).join("")}${i.note ? " 📝" + esc(i.note) : ""}`).join(" · ")}${o.note ? ` · 📝 ${esc(o.note)}` : ""}</div>
         ${o.status === "rejected" ? `<div class="small neg">${esc(o.cancelReason)}</div>` : ""}
         <div class="row wrap" style="margin-top:6px">${o.hasSlip ? `<img class="g-slip" data-gslip="${o.id}" src="${authUrl("/pos/orders/" + o.id + "/slip")}" alt="สลิป">` : ""}${o.status === "pending" && g.status === "open" && can ? `<button class="btn sm ghost danger-t" data-grej="${o.id}">สลิปไม่ถูก / ไม่รับ</button>` : ""}${["paid", "prepared", "refunded"].includes(o.status) && can ? `<button class="btn sm ghost danger-t" data-gref="${o.id}">คืนเงิน/ยกเลิก</button>` : ""}</div></div>`).join("") || `<div class="muted">ยังไม่มีใครสั่ง</div>`}</div>
+    ${(d.reviews || []).length ? `<div class="section-t" style="margin-top:12px">รีวิวจากลูกค้า</div>${d.reviews.map(r => `<div class="rv-item"><span class="rv-stars">${starTxt(r.rating)}</span> ${r.comment ? esc(r.comment) : ""} <span class="small muted">— ${esc(r.name || "ไม่ระบุชื่อ")}</span></div>`).join("")}` : ""}
     ${["accepted", "shipping"].includes(g.status) && can ? `<label class="field" style="margin-top:12px"><span>ลิงก์ติดตามการจัดส่ง (เช่น ลิงก์จาก Lalamove / Grab / LINE MAN)</span><div class="row"><input class="input grow" data-gtrk value="${esc(g.trackingUrl)}" placeholder="https://..."><button class="btn sm" data-gtrks>บันทึก</button></div></label>` : g.trackingUrl ? `<div style="margin-top:10px"><a href="${esc(g.trackingUrl)}" target="_blank">🔗 ลิงก์ติดตามการจัดส่ง</a></div>` : ""}`,
-    foot: `<div class="left"><button class="btn" data-gprint>${icon("print")} สรุปยอด + สลิป</button>${g.status === "open" && can ? `<button class="btn ghost danger-t" data-gcancel>ยกเลิกลิงก์</button>` : ""}</div>
+    foot: `<div class="left"><button class="btn" data-gprint>${icon("print")} สรุปยอด + สลิป</button><button class="btn" data-glabel>${icon("print")} ป้ายชื่อติดกล่อง</button>${g.status === "open" && can ? `<button class="btn ghost danger-t" data-gcancel>ยกเลิกลิงก์</button>` : ""}</div>
       ${g.status === "open" && can ? `<button class="btn primary" data-gacc>${icon("check")} รับออเดอร์ทั้งหมด (ปิดรับสั่ง)</button>` : ""}
       ${g.status === "accepted" && can ? `<button class="btn primary" data-gship>${g.fulfil === "delivery" ? "🛵 ส่งของแล้ว" : "🏪 พร้อมให้มารับ"}</button>` : ""}
       ${["accepted", "shipping"].includes(g.status) && can ? `<button class="btn" data-gdone>${icon("check")} ปิดงาน (ส่ง/รับสำเร็จ)</button>` : ""}` });
@@ -2850,9 +2923,17 @@ async function posGroupModal(id, boot, after, justCreated) {
   const dn = $("[data-gdone]", el); if (dn) dn.onclick = async () => { if (!await confirmBox("ปิดงานลิงก์นี้? (ส่งของ/ลูกค้ารับของเรียบร้อย) หลังปิด ลิงก์จะดูได้อย่างเดียว", { okText: "ปิดงาน" })) return; try { await bapi("POST", "/pos/groups/" + id + "/done"); toast("ปิดงานแล้ว"); reopen(); } catch (e) { toast(e.message, "bad"); } };
   const cn = $("[data-gcancel]", el); if (cn) cn.onclick = () => { m.close(); const mm = openModal({ title: "ยกเลิกลิงก์ " + esc(gTitle(g)), body: `<label class="field"><span>เหตุผล (ลูกค้าจะเห็น) <em>*</em></span><input class="input" data-r placeholder="เช่น ของหมด / ร้านปิด"></label><div class="info-box warn-box" style="margin-top:8px">ลูกค้าที่โอนเงินแล้ว ร้านต้องโอนคืนเอง</div>`, foot: `<button class="btn" data-close>ปิด</button><button class="btn danger" data-ok>ยกเลิกลิงก์</button>` });
     const ok = $("[data-ok]", mm.el); ok.onclick = () => withBtn(ok, async () => { await bapi("POST", "/pos/groups/" + id + "/cancel", { reason: $("[data-r]", mm.el).value.trim() }); mm.close(); toast("ยกเลิกแล้ว"); after(); }).catch(() => {}); };
+  $("[data-glabel]", el).onclick = () => { // ป้ายชื่อติดหน้ากล่อง คนละใบ
+    const ok = os.filter(o => !["rejected", "cancelled"].includes(o.status));
+    if (!ok.length) return toast("ยังไม่มีออเดอร์ที่รับ", "bad");
+    printHTML("ป้ายชื่อติดกล่อง " + gTitle(g), `<div class="lbls">${ok.map((o, i) => `<div class="lbl"><div class="l-name">${esc(o.custName)}</div>
+      <div class="l-items">${o.items.map(it => `${it.qty}× ${esc(it.name)}${it.type ? " (" + esc(it.type) + ")" : ""}${(it.addons || []).map(a => " +" + esc(a.name) + "×" + a.qty).join("")}${it.note ? " 📝" + esc(it.note) : ""}`).join("<br>")}${o.note ? `<div class="l-note">📝 ${esc(o.note)}</div>` : ""}</div>
+      <div class="l-foot">${esc(boot.config.shopName || "")} · ${esc(gTitle(g))}${g.fulfil === "delivery" && g.hostName ? " · ส่งถึง " + esc(g.hostName) : ""} · ${i + 1}/${ok.length}</div></div>`).join("")}</div>`,
+      `@page{size:A4;margin:8mm}.lbls{display:grid;grid-template-columns:1fr 1fr;gap:4mm}.lbl{border:1.5px dashed #555;border-radius:3mm;padding:4mm;break-inside:avoid;min-height:42mm;display:flex;flex-direction:column}.l-name{font-size:26px;font-weight:800;line-height:1.15;margin-bottom:2mm}.l-items{font-size:13px;flex:1}.l-note{margin-top:1mm;font-weight:600}.l-foot{font-size:10.5px;color:#555;border-top:1px solid #ccc;padding-top:1.5mm;margin-top:2mm}`);
+  };
   $("[data-gprint]", el).onclick = () => {
     const ok = os.filter(o => !["rejected", "cancelled"].includes(o.status));
-    printHTML("สรุปออเดอร์ " + gTitle(g), `<h2>${esc(boot.config.shopName || "")} · ${esc(gTitle(g))}</h2><div>${g.fulfil === "delivery" ? "จัดส่ง" : "มารับเอง"} · ${thDate(g.date)} ${esc(g.time)}${g.hostName ? " · ผู้ติดต่อ " + esc(g.hostName) + " " + esc(g.hostPhone || "") : ""}</div>${g.address ? `<div>ที่อยู่: ${esc(g.address)}</div>` : ""}${g.lat != null ? `<div>แผนที่: ${mapsLink(g.lat, g.lng)}</div>` : ""}
+    printHTML("สรุปออเดอร์ " + gTitle(g), `<h2>${esc(boot.config.shopName || "")} · ${esc(gTitle(g))}</h2><div>${g.fulfil === "delivery" ? "จัดส่ง" : "มารับเอง"} · ${gWhen(g)}${g.hostName ? " · ผู้ติดต่อ " + esc(g.hostName) + " " + esc(g.hostPhone || "") : ""}</div>${g.address ? `<div>ที่อยู่: ${esc(g.address)}</div>` : ""}${g.lat != null ? `<div>แผนที่: ${mapsLink(g.lat, g.lng)}</div>` : ""}
       <table><thead><tr><th>#</th><th>ชื่อ</th><th>รายการ</th><th class="n">ยอด</th><th>สถานะ</th></tr></thead><tbody>${os.map((o, i) => `<tr class="${o.status}"><td>${i + 1}</td><td>${esc(o.custName)}<br><small>${esc(o.custPhone || "")}</small></td><td>${o.items.map(it => `${it.qty}× ${esc(it.name)}${it.type ? " (" + esc(it.type) + ")" : ""}${(it.addons || []).map(a => " +" + esc(a.name) + "×" + a.qty).join("")}${it.note ? " 📝" + esc(it.note) : ""}`).join("<br>")}</td><td class="n">${fmt(o.total)}</td><td>${(OST[o.status] || [o.status])[0]}</td></tr>`).join("")}</tbody>
       <tfoot><tr><td colspan="3">รวม ${ok.length} ออเดอร์ (ไม่นับที่ไม่รับ)</td><td class="n">${fmt(d.sum.total)}</td><td></td></tr></tfoot></table>
       <h3>สลิปการโอน</h3><div class="slips">${os.filter(o => o.hasSlip).map(o => `<figure><img src="${authUrl("/pos/orders/" + o.id + "/slip")}"><figcaption>${esc(o.custName)} · ฿${fmt(o.total)} · ${(OST[o.status] || [o.status])[0]}</figcaption></figure>`).join("")}</div>`,
@@ -3071,7 +3152,7 @@ BRANCH_PAGES.posreport = { title: () => "รายงานขาย POS", nav: 
 } };
 /* ---------- จอลูกค้า (ไม่ต้องล็อกอิน) ---------- */
 const DISP_L = {
-  th: { ready: "✅ เสร็จแล้ว รับได้เลย", wait: "⏳ กำลังทำ", scan: "สแกนเพื่อชำระเงิน", total: "รวม", thanks: "ขอบคุณค่ะ", yourQ: "เลขคิวของคุณ", change: "เงินทอน", conn: "กำลังเชื่อมต่อ…" },
+  th: { ready: "✅ เสร็จแล้ว รับได้เลย", wait: "⏳ กำลังทำ", scan: "สแกนเพื่อชำระเงิน", total: "รวม", thanks: "ขอบคุณครับ", yourQ: "เลขคิวของคุณ", change: "เงินทอน", conn: "กำลังเชื่อมต่อ…" },
   en: { ready: "✅ Ready for pickup", wait: "⏳ Preparing", scan: "Scan to pay", total: "Total", thanks: "Thank you", yourQ: "Your queue number", change: "Change", conn: "Connecting…" },
   my: { ready: "✅ ပြီးပါပြီ ယူနိုင်ပါပြီ", wait: "⏳ ချက်နေသည်", scan: "ငွေပေးရန် စကင်ဖတ်ပါ", total: "စုစုပေါင်း", thanks: "ကျေးဇူးတင်ပါတယ်", yourQ: "သင့်တန်းစီနံပါတ်", change: "ပြန်အမ်းငွေ", conn: "ချိတ်ဆက်နေသည်…" },
   lo: { ready: "✅ ແລ້ວ ຮັບໄດ້ເລີຍ", wait: "⏳ ກຳລັງເຮັດ", scan: "ສະແກນເພື່ອຈ່າຍເງິນ", total: "ລວມ", thanks: "ຂອບໃຈ", yourQ: "ເລກຄິວຂອງທ່ານ", change: "ເງິນທອນ", conn: "ກຳລັງເຊື່ອມຕໍ່…" } };
@@ -3110,12 +3191,12 @@ const PUB_L = {
     yourName: "ชื่อของคุณ", yourPhone: "เบอร์โทร", tableName: "ชื่อ / เลขโต๊ะ (ไม่บังคับ)", toPay: "ไปหน้าจ่ายเงิน", total: "ยอดที่ต้องโอน", scan: "สแกน QR นี้ด้วยแอปธนาคาร", save: "บันทึกรูป QR ลงเครื่อง",
     saveHint: "หรือบันทึกรูป แล้วเปิดแอปธนาคาร → สแกน → เลือกรูปจากอัลบั้ม", paid: "ฉันโอนแล้ว", slip: "แนบสลิปการโอน (บังคับ)", slipChange: "เปลี่ยนรูปสลิป", send: "ส่งออเดอร์", back: "กลับ", empty: "ยังไม่มีรายการ",
     stPending: "รอร้านยืนยันรับเงิน", stPaid: "กำลังทำอาหาร", stPrepared: "เสร็จแล้ว! รับที่เคาน์เตอร์ได้เลย", stRejected: "ร้านไม่รับออเดอร์", stCancelled: "ยกเลิกแล้ว", stRefunded: "คืนเงินบางส่วน",
-    queue: "เลขคิวของคุณ", orderMore: "สั่งเพิ่ม", myOrders: "ออเดอร์ของฉัน", closed: "ร้านปิดรับออเดอร์ทางลิงก์นี้อยู่", noQr: "ร้านยังไม่ได้ตั้งค่า QR รับเงิน" },
+    queue: "เลขคิวของคุณ", orderMore: "สั่งเพิ่ม", orderNote: "หมายเหตุถึงร้าน (ไม่บังคับ)", orderNotePh: "เช่น แยกน้ำซุป · ไม่ใส่ผัก · ขอช้อนส้อม", myOrders: "ออเดอร์ของฉัน", closed: "ร้านปิดรับออเดอร์ทางลิงก์นี้อยู่", noQr: "ร้านยังไม่ได้ตั้งค่า QR รับเงิน" },
   en: { all: "All", soldout: "Sold out", add: "Add to cart", qty: "Qty", type: "Type / Size", addons: "Extras", note: "Note to shop", notePh: "e.g. not spicy", cart: "Cart", items: "items", checkout: "Checkout",
     yourName: "Your name", yourPhone: "Phone", tableName: "Name / table (optional)", toPay: "Go to payment", total: "Amount to pay", scan: "Scan this QR with your banking app", save: "Save QR image",
     saveHint: "Or save the image, then open your banking app → Scan → choose from photos", paid: "I have paid", slip: "Attach transfer slip (required)", slipChange: "Change slip", send: "Send order", back: "Back", empty: "Cart is empty",
     stPending: "Waiting for the shop to confirm payment", stPaid: "Cooking now", stPrepared: "Ready! Please pick up at the counter", stRejected: "Order not accepted", stCancelled: "Cancelled", stRefunded: "Partly refunded",
-    queue: "Your queue number", orderMore: "Order more", myOrders: "My orders", closed: "This shop is not taking orders on this link", noQr: "The shop has not set up QR payment" } };
+    queue: "Your queue number", orderMore: "Order more", orderNote: "Note to the shop (optional)", orderNotePh: "e.g. soup separately · no vegetables · cutlery please", myOrders: "My orders", closed: "This shop is not taking orders on this link", noQr: "The shop has not set up QR payment" } };
 const PU = { lang: "th" };
 try { PU.lang = localStorage.getItem("pubLang") || "th"; } catch (e) {}
 const PL = k => (PUB_L[PU.lang] || PUB_L.th)[k] || PUB_L.th[k] || k;
@@ -3198,7 +3279,8 @@ function pubSelfPage(app, key, shop) {
 }
 function pubSelfCheckout(key, shop, cart, after) {
   let q = null;
-  const md = openModal({ title: PL("cart"), size: "lg", body: `<div data-cl></div><label class="field" style="margin-top:10px"><span>${PL("tableName")}</span><input class="input" data-nm value="${esc(lsGet("pubName", ""))}"></label><div data-pay></div>`,
+  const md = openModal({ title: PL("cart"), size: "lg", body: `<div data-cl></div><label class="field" style="margin-top:10px"><span>${PL("tableName")}</span><input class="input" data-nm value="${esc(lsGet("pubName", ""))}"></label>
+    <label class="field"><span>${PL("orderNote")}</span><textarea class="input" rows="2" data-on placeholder="${PL("orderNotePh")}"></textarea></label><div data-pay></div>`,
     foot: `<button class="btn" data-close>${PL("back")}</button><button class="btn primary" data-go>${PL("toPay")}</button>` });
   const el = md.el, lines = () => { $("[data-cl]", el).innerHTML = cartLinesHtml(cart) || `<div class="muted">${PL("empty")}</div>`;
     $$("[data-lp]", el).forEach(b => { b.onclick = () => { cart[b.dataset.lp].qty++; q = null; lines(); after(); }; });
@@ -3212,7 +3294,7 @@ function pubSelfCheckout(key, shop, cart, after) {
       $("[data-pay]", el).innerHTML = pubPayHtml(q, shop); pubBindSave(el, q, shop); go.dataset.step = "2"; setTimeout(() => { go.innerHTML = "✓ " + PL("paid"); go.dataset.t = go.innerHTML; $("[data-pay]", el).scrollIntoView({ behavior: "smooth" }); }, 0); return;
     }
     const nm = $("[data-nm]", el).value.trim(); lsSet("pubName", nm);
-    const r = await api("POST", "/api/pub/shop/" + key + "/order", { items: cart.map(l => ({ menuId: l.menuId, type: l.type, qty: l.qty, addons: l.addons, note: l.note })), total: q.total, name: nm }, { noRedirect: true });
+    const r = await api("POST", "/api/pub/shop/" + key + "/order", { items: cart.map(l => ({ menuId: l.menuId, type: l.type, qty: l.qty, addons: l.addons, note: l.note })), total: q.total, name: nm, note: $("[data-on]", el).value.trim() }, { noRedirect: true });
     const mine = lsGet("self:" + key, []).filter(x => x.d === shop.today); mine.unshift({ t: r.token, d: shop.today }); lsSet("self:" + key, mine.slice(0, 20));
     cart.length = 0; md.close(); after(); pubSelfStatus($("#app"), key, shop);
   }).catch(() => {});
@@ -3227,11 +3309,14 @@ function pubSelfStatus(app, key, shop) {
     app.innerHTML = `<div class="pub">${pubHead(shop, PL("myOrders"))}<div class="pub-status">${r.orders.map(o => `<div class="ps-card ${o.status}"><div class="ps-l">${PL("queue")}</div><div class="ps-q">${esc(o.queueNo)}</div>
         <div class="ps-st chip ${ST[o.status][1]}">${PL(ST[o.status][0])}</div>${o.reason ? `<div class="small neg">${esc(o.reason)}</div>` : ""}
         <div class="ps-items">${o.items.map(i => `${i.qty}× ${esc(i.name)}${i.type ? " (" + esc(i.type) + ")" : ""}`).join("<br>")}</div><div class="ps-tot">฿${fmt(o.total)}</div></div>`).join("") || `<div class="muted">—</div>`}
+      ${r.orders.some(o => o.status === "prepared") ? `<div class="pub-thanks"><div class="pt-ic">🙏</div><div class="pt-h">ขอบคุณที่ใช้บริการ ${esc(shop.shop)} ครับ</div><div class="pt-s">ทานให้อร่อยนะครับ</div></div><div data-rev></div>` : ""}
       <button class="btn primary big" data-more>${PL("orderMore")}</button></div></div>`;
     pubBindLang(app, draw);
+    const lp = r.orders.find(o => o.status === "prepared"), rvb = $("[data-rev]", app); if (lp && rvb) pubReviewBox(rvb, "o:" + lp.token, "/api/pub/shop/" + key + "/review", { token: lp.token });
     $("[data-more]", app).onclick = () => { clearInterval(S.pubTimer); pubSelfPage(app, key, shop); };
   };
-  clearInterval(S.pubTimer); draw(); S.pubTimer = setInterval(() => { if (!$(".modal-bg")) draw(); }, 6000);
+  const busy = () => $(".modal-bg") || $(".pr-stars .on") || (document.activeElement && document.activeElement.closest && document.activeElement.closest("[data-rev]"));
+  clearInterval(S.pubTimer); draw(); S.pubTimer = setInterval(() => { if (!busy()) draw(); }, 6000);
 }
 /* ---- 2) เริ่มสั่งออนไลน์ / เปิดกลุ่ม ---- */
 function pubOnlineStart(app, key, shop) {
@@ -3244,18 +3329,23 @@ function pubOnlineStart(app, key, shop) {
       <div class="pub-card"><h2>เปิดลิงก์สั่งอาหาร</h2><div class="muted">กรอกข้อมูลผู้รับ แล้วระบบจะสร้างลิงก์ให้ <b>ส่งต่อให้เพื่อนในกลุ่มได้</b> — แต่ละคนเลือกเมนูและสแกนจ่ายเฉพาะของตัวเอง</div>${shop.note ? `<div class="info-box" style="margin-top:10px">${esc(shop.note)}</div>` : ""}
         <div class="grid g2" style="margin-top:14px"><label class="field"><span>ชื่อผู้สั่ง <em>*</em></span><input class="input" data-hn value="${esc(lsGet("pubName", ""))}"></label><label class="field"><span>เบอร์โทรติดต่อ <em>*</em></span><input class="input" data-hp inputmode="tel" value="${esc(lsGet("pubPhone", ""))}"></label></div>
         <div class="section-t">รับอาหารแบบ</div><div class="pub-ful">${shop.allowPickup ? `<button type="button" data-fu="pickup" class="${f0 === "pickup" ? "on" : ""}">🏪<b>มารับเองที่ร้าน</b></button>` : ""}${shop.allowDelivery ? `<button type="button" data-fu="delivery" class="${f0 === "delivery" ? "on" : ""}">🛵<b>ให้ร้านจัดส่ง</b></button>` : ""}</div>
-        <div class="grid g2"><label class="field"><span>วันที่ต้องการ <em>*</em></span><input class="input" type="date" data-dt value="${shop.today}" min="${shop.today}" max="${maxD}"></label><label class="field"><span>เวลา (ไม่บังคับ)</span><input class="input" type="time" data-tm></label></div>
+        <div class="section-t">ต้องการเมื่อไหร่</div><div class="pub-ful"><button type="button" data-wh="now" class="on">⚡<b>สั่งตอนนี้</b><span class="small muted">ทำให้เร็วที่สุด</span></button>${shop.maxDays > 0 ? `<button type="button" data-wh="later">📅<b>สั่งล่วงหน้า</b><span class="small muted">เลือกวันในปฏิทิน</span></button>` : ""}</div>
+        <div data-later hidden><div data-cal></div><label class="field" style="margin-top:8px"><span>เวลาที่ต้องการ (ไม่บังคับ)</span><input class="input" type="time" data-tm></label></div>
         <div data-dlv ${f0 === "delivery" ? "" : "hidden"}><label class="field"><span>ที่อยู่ / จุดสังเกต</span><textarea class="input" rows="2" data-ad placeholder="เช่น ตึก A ชั้น 3 ห้องบัญชี"></textarea></label>
           <div class="section-t">ปักหมุดจุดส่ง <em class="req">*</em></div><div data-map></div>
           <div class="pub-recv">📦 คุณคือ <b>ผู้รับอาหาร</b> ของลิงก์นี้ — อาหารของเพื่อนทุกคนที่สั่งผ่านลิงก์จะถูกส่งรวมมาที่ชื่อ เบอร์โทร และพิกัดนี้</div>
           <div class="pub-terms"><b>เงื่อนไขค่าจัดส่ง</b><div>${esc(shop.terms)}</div><label class="check"><input type="checkbox" data-acc> ฉันรับทราบและยอมรับเงื่อนไขนี้</label></div></div>
         <button class="btn primary big" data-start style="margin-top:14px;width:100%">สร้างลิงก์ แล้วเริ่มสั่ง →</button></div></div>`;
     pubBindLang(app, draw);
-    let ful = f0, mapOn = false;
+    let ful = f0, mapOn = false, when = "now", date = "";
+    const tmr = new Date(Date.parse(shop.today + "T00:00:00Z") + 86400000).toISOString().slice(0, 10);
+    $$("[data-wh]", app).forEach(b => { b.onclick = () => { when = b.dataset.wh; $$("[data-wh]", app).forEach(x => x.classList.toggle("on", x === b)); $("[data-later]", app).hidden = when !== "later";
+      if (when === "later") pubCalendar($("[data-cal]", app), tmr, maxD, date, d => { date = d; }); }; });
     const showDlv = () => { $("[data-dlv]", app).hidden = ful !== "delivery"; if (ful === "delivery" && !mapOn) { mapOn = true; mapPicker($("[data-map]", app), pin, shop.center); } };
     $$("[data-fu]", app).forEach(b => { b.onclick = () => { ful = b.dataset.fu; $$("[data-fu]", app).forEach(x => x.classList.toggle("on", x === b)); showDlv(); }; }); showDlv();
     const go = $("[data-start]", app); go.onclick = () => withBtn(go, async () => {
-      const body = { hostName: $("[data-hn]", app).value.trim(), hostPhone: $("[data-hp]", app).value.trim(), fulfil: ful, date: $("[data-dt]", app).value, time: $("[data-tm]", app).value, address: $("[data-ad]", app).value.trim(), lat: pin.lat, lng: pin.lng, acceptTerms: $("[data-acc]", app).checked };
+      if (when === "later" && !date) throw new Error("กรุณาเลือกวันที่ในปฏิทิน");
+      const body = { hostName: $("[data-hn]", app).value.trim(), hostPhone: $("[data-hp]", app).value.trim(), fulfil: ful, when, date: when === "now" ? shop.today : date, time: when === "now" ? "" : $("[data-tm]", app).value, address: $("[data-ad]", app).value.trim(), lat: pin.lat, lng: pin.lng, acceptTerms: $("[data-acc]", app).checked };
       if (ful === "delivery" && pin.lat == null) throw new Error("กรุณาปักหมุดจุดส่งบนแผนที่ (หรือกด ใช้ตำแหน่งปัจจุบัน)");
       if (ful === "delivery" && !body.acceptTerms) throw new Error("กรุณาติ๊กยอมรับเงื่อนไขค่าจัดส่ง");
       lsSet("pubName", body.hostName); lsSet("pubPhone", body.hostPhone);
@@ -3263,6 +3353,22 @@ function pubOnlineStart(app, key, shop) {
       const hosts = lsGet("gHost", []); hosts.unshift(r.code); lsSet("gHost", hosts.slice(0, 20));
       pubGo("/g/" + r.code + "?new=1");
     }).catch(() => {});
+  };
+  draw();
+}
+// ปฏิทินเลือกวัน (แสดงเป็นตารางเดือน) — min/max เป็น YYYY-MM-DD
+function pubCalendar(el, min, max, sel, onPick) {
+  const TM = ["มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน", "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม"];
+  let cur = (sel || min).slice(0, 7);
+  const draw = () => {
+    const [y, m] = cur.split("-").map(Number), first = new Date(Date.UTC(y, m - 1, 1)), days = new Date(Date.UTC(y, m, 0)).getUTCDate(), pad = first.getUTCDay();
+    const ym = (yy, mm) => yy + "-" + String(mm).padStart(2, "0"), prev = m === 1 ? ym(y - 1, 12) : ym(y, m - 1), next = m === 12 ? ym(y + 1, 1) : ym(y, m + 1);
+    let cells = ""; for (let i = 0; i < pad; i++) cells += "<span></span>";
+    for (let d = 1; d <= days; d++) { const ds = cur + "-" + String(d).padStart(2, "0"), ok = ds >= min && ds <= max; cells += `<button type="button" data-cd="${ds}" ${ok ? "" : "disabled"} class="${ds === sel ? "on" : ""}">${d}</button>`; }
+    el.innerHTML = `<div class="pcal"><div class="pcal-h"><button type="button" data-cm="${prev}" ${prev < min.slice(0, 7) ? "disabled" : ""}>‹</button><b>${TM[m - 1]} ${y + 543}</b><button type="button" data-cm="${next}" ${next > max.slice(0, 7) ? "disabled" : ""}>›</button></div>
+      <div class="pcal-w">${["อา", "จ", "อ", "พ", "พฤ", "ศ", "ส"].map(x => `<span>${x}</span>`).join("")}</div><div class="pcal-g">${cells}</div>${sel ? `<div class="pcal-sel">เลือกแล้ว: <b>${thDate(sel)}</b></div>` : `<div class="pcal-sel muted">แตะวันที่ต้องการ</div>`}</div>`;
+    $$("[data-cm]", el).forEach(b => { b.onclick = () => { cur = b.dataset.cm; draw(); }; });
+    $$("[data-cd]", el).forEach(b => { b.onclick = () => { sel = b.dataset.cd; onPick(sel); draw(); }; });
   };
   draw();
 }
@@ -3281,8 +3387,8 @@ async function pubGroupPage(app, code) {
     app.innerHTML = `<div class="pub">${pubHead(shop, esc(title))}
       ${isNew && open ? `<div class="info-box ok pub-pad">สร้างลิงก์แล้ว! ส่งลิงก์นี้ให้เพื่อนในกลุ่มได้เลย แล้วกด “สั่งของฉัน”</div>` : ""}
       ${g.status === "cancelled" ? `<div class="pub-banner bad">ลิงก์นี้ถูกยกเลิก${g.cancelReason ? ": " + esc(g.cancelReason) : ""}</div>` : `<div class="pub-steps">${steps.map((s, i) => `<div class="${i < si ? "done" : i === si ? "cur" : ""}"><i>${i < si || g.status === "done" ? "✓" : i + 1}</i><span>${s[1]}</span></div>`).join("")}</div>`}
-      ${g.status === "done" ? `<div class="pub-banner good">จบงานแล้ว ขอบคุณที่สั่งค่ะ 🙏 ${g.doneBy ? `<div class="small">(${esc(g.doneBy)})</div>` : ""}</div>` : ""}
-      <div class="pub-card"><div class="g-info"><div><span>รับอาหาร</span><b>${ship ? "🛵 ร้านจัดส่ง" : "🏪 มารับเองที่ร้าน"}</b></div><div><span>วันที่</span><b>${thDate(g.date)}${g.time ? " · " + esc(g.time) + " น." : ""}</b></div>${g.hostName ? `<div><span>${g.kind === "shop" ? "ผู้ติดต่อ" : "ผู้เปิดกลุ่ม"}</span><b>${esc(g.hostName)}</b></div>` : ""}${g.address ? `<div><span>ที่อยู่</span><b>${esc(g.address)}</b></div>` : ""}${g.note ? `<div><span>หมายเหตุ</span><b>${esc(g.note)}</b></div>` : ""}</div>
+      ${g.status === "done" ? `<div class="pub-thanks"><div class="pt-ic">🙏</div><div class="pt-h">ขอบคุณที่ใช้บริการ ${esc(shop.shop)} ครับ</div><div class="pt-s">ขอให้อร่อยกับทุกเมนูนะครับ แล้วแวะมาอุดหนุนกันใหม่ได้ทุกเมื่อครับ</div>${g.doneBy ? `<div class="small muted">ปิดงานโดย ${esc(g.doneBy)}</div>` : ""}</div><div data-rev></div>` : ""}
+      <div class="pub-card"><div class="g-info"><div><span>รับอาหาร</span><b>${ship ? "🛵 ร้านจัดส่ง" : "🏪 มารับเองที่ร้าน"}</b></div><div><span>วันที่</span><b>${gWhen(g)}</b></div>${g.hostName ? `<div><span>${g.kind === "shop" ? "ผู้ติดต่อ" : "ผู้เปิดกลุ่ม"}</span><b>${esc(g.hostName)}</b></div>` : ""}${g.address ? `<div><span>ที่อยู่</span><b>${esc(g.address)}</b></div>` : ""}${g.note ? `<div><span>หมายเหตุ</span><b>${esc(g.note)}</b></div>` : ""}</div>
         ${ship ? `<div class="pub-recv">📦 <b>ผู้รับอาหาร:</b> อาหารของทุกคนในลิงก์นี้จะถูกจัดส่งไปที่ <b>${esc(g.hostName || "ผู้เปิดลิงก์")}</b>${g.hostPhoneMasked ? " (" + esc(g.hostPhoneMasked) + ")" : ""} ตามพิกัด/ที่อยู่ที่ผู้เปิดลิงก์ระบุไว้</div>` : ""}
         ${ship ? `<div class="pub-terms small"><b>ค่าจัดส่ง:</b> ${esc(shop.terms)}</div>` : ""}
         ${g.trackingUrl && g.status !== "open" ? `<a class="btn primary big" style="width:100%;margin-top:10px" href="${esc(g.trackingUrl)}" target="_blank" rel="noopener">📍 ติดตามการจัดส่ง</a>` : ""}
@@ -3295,8 +3401,9 @@ async function pubGroupPage(app, code) {
     pubBindLang(app, draw);
     const sh = $("[data-shr]", app); if (sh) sh.onclick = () => shareLink(url, "มาสั่งอาหารด้วยกัน " + shop.shop);
     const rv = $("[data-recv]", app); if (rv) rv.onclick = async () => { if (!await confirmBox("ยืนยันว่าได้รับของครบแล้ว? (ลิงก์จะปิดงาน)", { okText: "ได้รับแล้ว" })) return;
-      try { await api("POST", "/api/pub/g/" + code + "/received", { name: lsGet("pubName", "") }, { noRedirect: true }); await load(); draw(); toast("ขอบคุณค่ะ 🙏"); } catch (e) { toast(e.message, "bad"); } };
+      try { await api("POST", "/api/pub/g/" + code + "/received", { name: lsGet("pubName", "") }, { noRedirect: true }); await load(); draw(); toast("ขอบคุณครับ 🙏"); } catch (e) { toast(e.message, "bad"); } };
     const ob = $("[data-order]", app); if (ob) ob.onclick = () => { view = "menu"; drawMenu(); };
+    const rv2 = $("[data-rev]", app); if (rv2) pubReviewBox(rv2, "g:" + code, "/api/pub/g/" + code + "/review", {});
   };
   const drawMenu = () => {
     const shop = data.shop, cart = S.gCart = S.gCart || [];
@@ -3310,10 +3417,27 @@ async function pubGroupPage(app, code) {
   clearInterval(S.pubTimer);
   S.pubTimer = setInterval(async () => { if (!/^\/g\//.test(location.pathname)) { clearInterval(S.pubTimer); return; } if (view !== "main" || $(".modal-bg")) return; const old = JSON.stringify(data); try { await load(); } catch (e) { return; } if (JSON.stringify(data) !== old) draw(); }, 10000);
 }
+// กล่องรีวิว (ไม่บังคับ) — ให้ดาว + ความเห็น, จำในเครื่องว่ารีวิวแล้ว
+function pubReviewBox(el, lsKey, url, extra) {
+  const done = lsGet("rev", {});
+  if (done[lsKey]) { el.innerHTML = `<div class="pub-card pub-rev"><div class="pr-done">⭐ ขอบคุณสำหรับรีวิวครับ</div></div>`; return; }
+  let rating = 0;
+  el.innerHTML = `<div class="pub-card pub-rev"><div class="pr-h">ให้คะแนนร้านหน่อยนะครับ <span class="muted small">(ไม่บังคับ)</span></div>
+    <div class="pr-stars">${[1, 2, 3, 4, 5].map(i => `<button type="button" data-st="${i}">★</button>`).join("")}</div><div class="pr-lbl muted small" data-sl>แตะดาวเพื่อให้คะแนน</div>
+    <textarea class="input" rows="2" data-rc placeholder="ชอบเมนูไหน หรืออยากให้ร้านปรับอะไร บอกได้เลยครับ"></textarea>
+    <div class="row" style="margin-top:8px"><input class="input grow" data-rn placeholder="ชื่อ (ไม่บังคับ)" value="${esc(lsGet("pubName", ""))}"><button class="btn primary" data-rs disabled>ส่งรีวิว</button></div></div>`;
+  const LBL = ["", "ต้องปรับปรุง", "พอใช้", "ดี", "ดีมาก", "ประทับใจมาก!"];
+  $$("[data-st]", el).forEach(b => { b.onclick = () => { rating = +b.dataset.st; $$("[data-st]", el).forEach(x => x.classList.toggle("on", +x.dataset.st <= rating)); $("[data-sl]", el).textContent = LBL[rating]; $("[data-rs]", el).disabled = false; }; });
+  const sb = $("[data-rs]", el); sb.onclick = () => withBtn(sb, async () => {
+    await api("POST", url, { ...extra, rating, comment: $("[data-rc]", el).value.trim(), name: $("[data-rn]", el).value.trim() }, { noRedirect: true });
+    const d = lsGet("rev", {}); d[lsKey] = 1; lsSet("rev", d); toast("ขอบคุณสำหรับรีวิวครับ 🙏"); pubReviewBox(el, lsKey, url, extra); }).catch(() => {});
+}
+const gWhen = g => g.asap ? `⚡ สั่งตอนนี้ (${thDate(g.date)} · ทำให้เร็วที่สุด)` : thDate(g.date) + (g.time ? " · " + esc(g.time) + " น." : "");
 function pubGroupCheckout(code, data, cart, after, done) {
   const g = data.group, shop = data.shop; let q = null, slip = null;
   const md = openModal({ title: PL("cart"), size: "lg", body: `<div data-cl></div>
-    <div class="grid g2" style="margin-top:10px"><label class="field"><span>${PL("yourName")} <em>*</em></span><input class="input" data-nm value="${esc(lsGet("pubName", ""))}"></label><label class="field"><span>${PL("yourPhone")}</span><input class="input" data-ph inputmode="tel" value="${esc(lsGet("pubPhone", ""))}"></label></div>
+    <div class="grid g2" style="margin-top:10px"><label class="field"><span>${PL("yourName")} <em>*</em></span><input class="input" data-nm value="${esc(lsGet("pubName", ""))}" placeholder="ชื่อที่ร้านจะเขียนหน้ากล่อง"></label><label class="field"><span>${PL("yourPhone")}</span><input class="input" data-ph inputmode="tel" value="${esc(lsGet("pubPhone", ""))}"></label></div>
+    <label class="field"><span>${PL("orderNote")}</span><textarea class="input" rows="2" data-on placeholder="${PL("orderNotePh")}"></textarea></label>
     ${g.fulfil === "delivery" ? `<div class="pub-recv">📦 อาหารของคุณจะถูกจัดส่งรวมไปที่ผู้รับ <b>${esc(g.hostName || "ผู้เปิดลิงก์")}</b>${g.hostPhoneMasked ? " (" + esc(g.hostPhoneMasked) + ")" : ""} ตามพิกัดที่ผู้เปิดลิงก์ปักไว้ — ไม่ได้ส่งแยกถึงคุณ</div><div class="pub-terms small"><b>เงื่อนไขค่าจัดส่ง</b><div>${esc(shop.terms)}</div><label class="check"><input type="checkbox" data-acc> ฉันรับทราบและยอมรับ</label></div>` : ""}
     <div data-pay></div>`,
     foot: `<button class="btn" data-close>${PL("back")}</button><button class="btn primary" data-go>${PL("toPay")}</button>` });
@@ -3338,7 +3462,7 @@ function pubGroupCheckout(code, data, cart, after, done) {
       go.dataset.step = "2"; setTimeout(() => { go.innerHTML = PL("send"); go.dataset.t = go.innerHTML; $("[data-pay]", el).scrollIntoView({ behavior: "smooth" }); }, 0); return;
     }
     if (!slip) throw new Error("กรุณาแนบสลิปการโอนเงินก่อนส่งออเดอร์");
-    const r = await api("POST", "/api/pub/g/" + code + "/order", { name: nm, phone: ph, items, total: q.total, slip, acceptTerms: acc ? acc.checked : false }, { noRedirect: true });
+    const r = await api("POST", "/api/pub/g/" + code + "/order", { name: nm, phone: ph, items, total: q.total, slip, acceptTerms: acc ? acc.checked : false, note: $("[data-on]", el).value.trim() }, { noRedirect: true });
     const toks = lsGet("g:" + code, []); toks.push(r.token); lsSet("g:" + code, toks.slice(-20));
     cart.length = 0; md.close(); done();
     openModal({ title: "ส่งออเดอร์เรียบร้อย 🙏", body: `<div class="pub-done"><div class="pd-ic">✓</div><div>ร้านได้รับออเดอร์และสลิปของคุณแล้ว รอร้านตรวจสลิป</div>
@@ -3430,7 +3554,10 @@ function checkinConfigModal(b, after) {
     <div class="field-hint" data-maplink style="margin-top:6px"></div><div class="field-hint">วิธีหาพิกัด: ยืนอยู่ที่ร้านแล้วกด “ใช้ตำแหน่งปัจจุบัน” หรือเปิด Google Maps → กดค้างที่ร้าน → คัดลอกตัวเลข 2 ชุด</div>
     <div class="section-t" style="margin-top:16px">กติกา</div><div class="grid g3"><label class="field"><span>ระยะห่างสูงสุดจากร้าน (เมตร)</span><input class="input num" name="radius" value="${k.radius}" inputmode="numeric"><div class="field-hint">แนะนำ 50–200 ม. (GPS มือถือคลาดเคลื่อนได้ 10–50 ม.)</div></label>
       <label class="field"><span>เวลาเข้างาน</span><input type="time" class="input" name="workStart" value="${esc(k.workStart)}"></label>
-      <label class="field"><span>ผ่อนผันก่อนนับว่าสาย (นาที)</span><input class="input num" name="lateGrace" value="${k.lateGrace}" inputmode="numeric"></label></div>
+      <label class="field"><span>ผ่อนผันก่อนนับว่าสาย (นาที)</span><input class="input num" name="lateGrace" value="${k.lateGrace}" inputmode="numeric"></label>
+      <label class="field"><span>ชั่วโมงทำงานต่อวัน (รวมพัก)</span><input class="input num" name="workHours" value="${k.workHours || 9}" inputmode="decimal"></label>
+      <label class="field"><span>เกินเวลางานกี่นาที ถึงส่งขอ OT</span><input class="input num" name="otMin" value="${k.otMin == null ? 30 : k.otMin}" inputmode="numeric"></label></div>
+    <div class="field-hint">ตัวอย่าง: เข้างาน 09:00 ทำงาน 9 ชม. = เลิกงาน 18:00 · ถ้าลงเวลาออกเลยเวลาเลิกงานตั้งแต่ “นาทีขั้นต่ำ” ขึ้นไป ระบบส่งคำขอ OT ให้เจ้าของ/ผู้จัดการ (ผู้อนุมัติการลา) อนุมัติ</div>
     <div class="info-box" style="margin-top:16px">ลิงก์เช็คอินสำหรับพนักงาน (ส่งให้เปิดบนมือถือ หรือทำ QR ติดหน้าร้าน):<div style="margin-top:4px;word-break:break-all"><b>${esc(link)}</b></div><div class="small" style="margin-top:4px">พนักงานต้องมี PIN — ตั้งได้ที่เมนู “พนักงาน” ของสาขา</div></div>`,
     foot: `<button class="btn" data-close>ยกเลิก</button><button class="btn" data-copy>${icon("copy")} คัดลอกลิงก์</button><button class="btn primary" data-ok>${icon("check")} บันทึก</button>` });
   const ml = () => { const f = formData(m.el); $("[data-maplink]", m.el).innerHTML = f.lat && f.lng ? `<a href="https://www.google.com/maps?q=${encodeURIComponent(f.lat)},${encodeURIComponent(f.lng)}" target="_blank">${icon("pin", "").replace("<svg", '<svg style="width:12px;height:12px;vertical-align:-2px"')} ตรวจตำแหน่งบน Google Maps</a>` : ""; };
@@ -3672,6 +3799,52 @@ function userModal(u, menus, branches, after) {
   const tg = $("[data-tog]", m.el); if (tg) tg.onclick = async () => { await api("PUT", "/api/admin/users/" + u.id, { active: !u.active }); m.close(); toast("อัปเดตสถานะแล้ว"); after(); };
   const dl = $("[data-del]", m.el); if (dl) dl.onclick = async () => { if (!await confirmBox("ลบผู้ใช้ " + u.username + "?\nประวัติใน Log ยังอยู่", { danger: true, okText: "ลบ" })) return; await api("DELETE", "/api/admin/users/" + u.id); m.close(); toast("ลบแล้ว"); after(); };
 }
+/* ---------- แจ้งเตือน LINE (Messaging API) ---------- */
+ADMIN_PAGES.line = { title: "แจ้งเตือน LINE", async render(c) {
+  const self = this, r = await api("GET", "/api/admin/line"), hook = location.origin + r.webhook;
+  const tgName = id => { const t = r.targets.find(x => x.id === id); return t ? (t.name || (t.type === "group" ? "กลุ่ม" : t.type === "user" ? "ผู้ใช้" : "ห้อง") + " …" + t.id.slice(-6)) : ""; };
+  c.innerHTML = `<div class="page-head"><div class="grow"><h2>แจ้งเตือน LINE</h2><div class="muted small">ส่งแจ้งเตือนเข้ากลุ่ม LINE ของร้านผ่าน LINE Official Account (Messaging API)</div></div></div>
+    <div class="dash-grid even">
+    <div class="card"><div class="card-h"><h3>1. เชื่อมต่อ LINE Official Account</h3></div><div class="card-b">
+      ${r.hasToken ? `<div class="info-box ok" style="margin-bottom:10px">${icon("check")} เชื่อมต่อแล้ว (token ลงท้าย …${esc(r.tokenTail)})${r.hasSecret ? " · มี Channel secret" : " · <b>ยังไม่มี Channel secret</b>"}</div>` : ""}
+      ${r.quota ? (r.quota.error ? `<div class="info-box warn-box" style="margin-bottom:10px">${esc(r.quota.error)}</div>` : `<div class="lq"><div class="row"><span class="grow">ใช้ข้อความเดือนนี้</span><b>${fmt0(r.quota.used)}${r.quota.limit ? " / " + fmt0(r.quota.limit) : ""}</b></div>${r.quota.limit ? `<i><em style="width:${Math.min(100, r.quota.used / r.quota.limit * 100)}%"></em></i>` : ""}<div class="muted small">นับตามจำนวนคนในกลุ่ม (ส่ง 1 ครั้งเข้ากลุ่ม 5 คน = 5 ข้อความ)</div></div>`) : ""}
+      <label class="field"><span>Channel access token (long-lived)</span><input class="input" data-tok placeholder="${r.hasToken ? "ใส่ใหม่เฉพาะเมื่อต้องการเปลี่ยน" : "วาง token ที่นี่"}" autocomplete="off"></label>
+      <label class="field"><span>Channel secret</span><input class="input" data-sec placeholder="${r.hasSecret ? "ใส่ใหม่เฉพาะเมื่อต้องการเปลี่ยน" : "วาง Channel secret ที่นี่"}" autocomplete="off"></label>
+      <label class="field"><span>Webhook URL (นำไปใส่ใน LINE Developers → Messaging API → Webhook settings แล้วเปิด Use webhook)</span><div class="row"><input class="input grow" readonly value="${esc(hook)}"><button class="btn sm" data-cph>${icon("copy")}</button></div></label>
+      <details class="small" style="margin-top:6px"><summary style="cursor:pointer;font-weight:600">วิธีตั้งค่าทีละขั้น</summary><ol class="line-steps">
+        <li>สมัคร / เข้า <b>LINE Official Account Manager</b> (manager.line.biz) สร้างบัญชีร้าน (แพ็กฟรีได้)</li>
+        <li>ในบัญชีนั้น ไปที่ <b>ตั้งค่า → Messaging API</b> กดเปิดใช้งาน (จะสร้าง Channel ใน LINE Developers ให้)</li>
+        <li>เข้า <b>developers.line.biz</b> → เลือก Channel → แท็บ <b>Basic settings</b> คัดลอก <b>Channel secret</b></li>
+        <li>แท็บ <b>Messaging API</b> → <b>Channel access token (long-lived)</b> กด Issue แล้วคัดลอก</li>
+        <li>ในแท็บเดียวกัน ใส่ <b>Webhook URL</b> ด้านบน กด Verify แล้วเปิด <b>Use webhook</b> และเปิด <b>Allow bot to join group chats</b></li>
+        <li>วาง token + secret ในหน้านี้ กดบันทึก แล้ว<b>เชิญบัญชี LINE OA เข้ากลุ่มไลน์ร้าน</b> — บอทจะทักทายและกลุ่มจะขึ้นในรายการข้อ 2</li></ol></details>
+      <div class="row wrap" style="margin-top:10px"><button class="btn primary" data-lsave>${icon("check")} บันทึกการเชื่อมต่อ</button>${r.hasToken ? `<button class="btn ghost danger-t" data-lclear>ยกเลิกการเชื่อมต่อ</button>` : ""}</div></div></div>
+    <div class="card"><div class="card-h"><h3>2. กลุ่ม LINE ที่บอทอยู่</h3><button class="btn sm" data-lref>${icon("history")} รีเฟรช</button></div><div class="card-b">
+      ${r.targets.length ? r.targets.map(t => `<div class="list-row"><div class="grow"><b>${esc(tgName(t.id))}</b><div class="muted small">${t.type === "group" ? "กลุ่ม" : t.type === "user" ? "แชทส่วนตัว" : "ห้อง"} · พบเมื่อ ${thDateTime(t.addedAt)}</div></div><button class="btn sm" data-ltest="${t.id}">ส่งทดสอบ</button><button class="btn sm ghost danger-t" data-ldel="${t.id}">${icon("trash")}</button></div>`).join("")
+        : `<div class="muted">ยังไม่พบกลุ่ม — เชิญบัญชี LINE OA ของร้านเข้ากลุ่มไลน์ (หรือพิมพ์อะไรก็ได้ในกลุ่มที่บอทอยู่) แล้วกดรีเฟรช</div>`}
+      ${r.outbox.pending || r.outbox.failed ? `<div class="info-box ${r.outbox.failed ? "warn-box" : ""}" style="margin-top:10px">รอส่ง ${r.outbox.pending} รายการ${r.outbox.failed ? ` · ส่งไม่สำเร็จ ${r.outbox.failed} รายการ${r.outbox.error ? " (" + esc(r.outbox.error.slice(0, 120)) + ")" : ""} <button class="btn sm" data-lretry>ลองส่งใหม่</button>` : ""}</div>` : ""}</div></div></div>
+    <div class="card" style="margin-top:14px"><div class="card-h"><h3>3. เลือกกลุ่มและเรื่องที่จะแจ้ง แยกตามสาขา</h3></div><div class="card-b">
+      <div class="grid g2" style="margin-bottom:12px"><label class="field"><span>รวมแจ้งเตือนเป็นข้อความเดียว ทุก ๆ (นาที)</span><select class="input" data-batch>${[[0, "ส่งทันที (เปลืองโควต้า)"], [5, "5 นาที"], [10, "10 นาที (แนะนำ)"], [15, "15 นาที"], [30, "30 นาที"], [60, "1 ชั่วโมง"]].map(([v, l]) => opt(v, l, +v === r.batchMin)).join("")}</select></label>
+        <label class="field"><span>เวลาส่งสรุปสต็อกใกล้หมด (ทุกวัน)</span><input type="time" class="input" data-stime value="${esc(r.stockTime)}"></label></div>
+      <div class="tbl-wrap"><table class="tbl line-tbl"><thead><tr><th>สาขา</th><th>ส่งเข้ากลุ่ม</th>${Object.entries(r.events).map(([k, l]) => `<th class="c">${esc(l)}</th>`).join("")}<th></th></tr></thead><tbody>
+        ${r.branchList.map(b => { const bc = r.branches[b.id] || { target: "", events: {} }; return `<tr data-lb="${b.id}"><td class="bold">${esc(b.name)}</td><td><select class="input sm" data-lt>${opt("", "— ไม่แจ้ง —")}${r.targets.map(t => opt(t.id, tgName(t.id), t.id === bc.target)).join("")}</select></td>
+          ${Object.keys(r.events).map(k => `<td class="c"><input type="checkbox" data-le="${k}" ${(bc.events || {})[k] ? "checked" : ""}></td>`).join("")}<td><button class="btn sm ghost" data-lstock="${b.id}" title="ส่งสรุปสต็อกใกล้หมดตอนนี้">ส่งสต็อกตอนนี้</button></td></tr>`; }).join("")}</tbody></table></div>
+      <div class="muted small" style="margin-top:8px">ออเดอร์ออนไลน์ = ลูกค้าสั่งเองในร้าน / สั่งกลุ่ม · ยกเลิก/คืนเงิน = บิล POS · คำขออนุมัติ = สต็อก ลา เบิกเงิน ใบสั่งซื้อ OT · สต็อกใกล้หมด = สรุปทุกเย็นจนกว่าจะเติม หรือกด “หยุดแจ้งเตือน” ที่สินค้า</div>
+      <button class="btn primary" style="margin-top:12px" data-lsave2>${icon("check")} บันทึกการแจ้งเตือน</button></div></div>`;
+  const rr = () => self.render(c);
+  $("[data-cph]", c).onclick = () => shareLink(hook, "Webhook URL");
+  $("[data-lsave]", c).onclick = e => withBtn(e.currentTarget, async () => { const tok = $("[data-tok]", c).value.trim(), sec = $("[data-sec]", c).value.trim(); if (!tok && !sec) throw new Error("กรุณาวาง token หรือ secret");
+    await api("PUT", "/api/admin/line", { token: tok, secret: sec }); toast("บันทึกแล้ว"); rr(); }).catch(() => {});
+  const lc = $("[data-lclear]", c); if (lc) lc.onclick = async () => { if (!await confirmBox("ยกเลิกการเชื่อมต่อ LINE? (ลบ token และ secret)", { danger: true, okText: "ยกเลิกการเชื่อมต่อ" })) return; await api("PUT", "/api/admin/line", { clearToken: true }); rr(); };
+  $("[data-lref]", c).onclick = rr;
+  $$("[data-ltest]", c).forEach(b => { b.onclick = () => withBtn(b, async () => { await api("POST", "/api/admin/line/test", { target: b.dataset.ltest }); toast("ส่งข้อความทดสอบแล้ว — เช็กในกลุ่มไลน์"); }).catch(() => {}); });
+  $$("[data-ldel]", c).forEach(b => { b.onclick = async () => { if (!await confirmBox("ลบกลุ่มนี้ออกจากรายการ?", { danger: true, okText: "ลบ" })) return; await api("DELETE", "/api/admin/line/targets/" + b.dataset.ldel); rr(); }; });
+  const lr = $("[data-lretry]", c); if (lr) lr.onclick = () => withBtn(lr, async () => { await api("POST", "/api/admin/line/retry"); toast("ลองส่งใหม่แล้ว"); rr(); }).catch(() => {});
+  const collect = () => { const br = {}; $$("[data-lb]", c).forEach(tr => { const ev = {}; $$("[data-le]", tr).forEach(x => { ev[x.dataset.le] = x.checked; }); br[tr.dataset.lb] = { target: $("[data-lt]", tr).value, events: ev }; }); return br; };
+  $$("[data-lt]", c).forEach(sel => { sel.onchange = () => { const tr = sel.closest("tr"), boxes = $$("[data-le]", tr); if (sel.value && !boxes.some(x => x.checked)) boxes.forEach(x => { x.checked = true; }); }; });
+  $("[data-lsave2]", c).onclick = e => withBtn(e.currentTarget, async () => { await api("PUT", "/api/admin/line", { branches: collect(), batchMin: $("[data-batch]", c).value, stockTime: $("[data-stime]", c).value }); toast("บันทึกการแจ้งเตือนแล้ว"); }).catch(() => {});
+  $$("[data-lstock]", c).forEach(b => { b.onclick = () => withBtn(b, async () => { await api("PUT", "/api/admin/line", { branches: collect() }); const x = await api("POST", "/api/admin/line/stock-now", { branchId: b.dataset.lstock }); toast(x.sent ? "ส่งสรุปสต็อกแล้ว" : "ไม่มีสินค้าใกล้หมด หรือยังไม่ได้ตั้งกลุ่ม/ติ๊กสต็อก"); }).catch(() => {}); });
+} };
 ADMIN_PAGES.backup = { title: "สำรองข้อมูล", async render(c) {
   c.innerHTML = `<div class="card" style="max-width:640px"><div class="card-h"><h3>สำรองข้อมูลทั้งระบบ</h3></div><div class="card-b stack"><p style="margin:0">ดาวน์โหลดข้อมูลทุกสาขา (เอกสารบัญชี สต็อก พนักงาน เงินเดือน การตั้งค่า) เป็นไฟล์ JSON เก็บไว้ในเครื่อง แนะนำให้ทำทุกสิ้นเดือน</p>
     <div class="info-box">Railway มีระบบ Backup ของฐานข้อมูล PostgreSQL ด้วย (แท็บ Backups ของตัวฐานข้อมูล) ใช้คู่กันจะปลอดภัยที่สุด</div>

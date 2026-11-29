@@ -711,3 +711,52 @@ body.pub-body { background: #f3f5f9; } .pub { max-width: 760px; margin: 0 auto; 
 .pub-bottom { position: fixed; left: 0; right: 0; bottom: 0; padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); display: flex; justify-content: center; z-index: 30; } .pub-bottom .btn { width: 100%; max-width: 732px; box-shadow: 0 8px 24px rgba(31,111,235,.3); }
 .pub-done { text-align: center; } .pub-done .pd-ic { width: 60px; height: 60px; border-radius: 50%; background: var(--good); color: #fff; font-size: 32px; display: grid; place-items: center; margin: 0 auto 10px; }
 body.pub-body .modal { max-width: 560px; }
+
+/* v3.3 พิมพ์/PDF: หน้าตัวอย่าง */
+#print-ov { position: fixed; inset: 0; z-index: 9999; background: #5d6473; overflow: auto; -webkit-overflow-scrolling: touch; }
+.pv-bar { position: sticky; top: 0; z-index: 2; display: flex; gap: 8px; align-items: center; padding: 10px 12px calc(10px); padding-top: calc(10px + env(safe-area-inset-top)); background: #fff; box-shadow: 0 2px 10px rgba(0,0,0,.15); }
+.pv-bar b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pv-hint { color: #e9edf5; font-size: 12.5px; text-align: center; padding: 8px 12px 0; }
+.pv-wrap { padding: 12px; display: flex; justify-content: center; } .pv-paper { background: #fff; width: 794px; min-height: 400px; padding: 12mm; box-shadow: 0 6px 30px rgba(0,0,0,.35); flex: none; }
+@media print {
+  body.printing > *:not(#print-ov) { display: none !important; }
+  html, body.printing { background: #fff !important; overflow: visible !important; height: auto !important; }
+  body.printing #print-ov { position: static !important; overflow: visible !important; background: #fff !important; }
+  body.printing .pv-bar, body.printing .pv-hint { display: none !important; }
+  body.printing .pv-wrap { padding: 0 !important; display: block !important; } body.printing .pv-paper { width: auto !important; padding: 0 !important; box-shadow: none !important; zoom: 1 !important; min-height: 0 !important; }
+}
+
+/* v3.3 ขอบคุณ / รีวิว / ปฏิทิน */
+.pub-thanks { background: #fff; margin: 12px 14px 0; border-radius: 16px; padding: 22px 16px; text-align: center; box-shadow: var(--shadow); border: 2px solid var(--good-bg); }
+.pt-ic { font-size: 40px; } .pt-h { font-size: 19px; font-weight: 700; margin-top: 6px; } .pt-s { color: var(--text-2); margin-top: 4px; }
+.pub-status .pub-thanks { margin: 0; }
+.pub-rev { text-align: center; } .pr-h { font-weight: 600; } .pr-stars { display: flex; justify-content: center; gap: 6px; margin: 8px 0 2px; }
+.pr-stars button { border: 0; background: none; font-size: 38px; line-height: 1; color: #d5dae3; cursor: pointer; padding: 0 2px; } .pr-stars button.on { color: #f5b400; }
+.pr-lbl { min-height: 18px; margin-bottom: 8px; } .pr-done { font-weight: 600; color: var(--good); padding: 6px 0; } .pub-rev textarea { text-align: left; }
+.pub-ful button .small { font-size: 11.5px; font-weight: 400; }
+.pcal { border: 1px solid var(--border); border-radius: 12px; padding: 10px; background: #fff; }
+.pcal-h { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; } .pcal-h b { font-size: 16px; }
+.pcal-h button { width: 38px; height: 38px; border-radius: 50%; border: 1px solid var(--border-strong); background: #fff; font-size: 20px; cursor: pointer; } .pcal-h button:disabled { opacity: .3; }
+.pcal-w, .pcal-g { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; text-align: center; } .pcal-w span { font-size: 12px; color: var(--muted); padding: 4px 0; }
+.pcal-g button { aspect-ratio: 1; border: 0; border-radius: 10px; background: var(--surface-2); font-size: 15px; cursor: pointer; } .pcal-g button:disabled { background: none; color: #c3c9d4; cursor: default; }
+.pcal-g button.on { background: var(--primary); color: #fff; font-weight: 700; } .pcal-sel { text-align: center; margin-top: 8px; font-size: 14px; }
+.rv-sum { display: flex; gap: 24px; align-items: center; flex-wrap: wrap; } .rv-avg { display: grid; place-items: center; } .rv-avg b { font-size: 40px; line-height: 1; }
+.rv-stars { color: #f5b400; letter-spacing: 1px; } .rv-dist { flex: 1; min-width: 200px; display: grid; gap: 4px; font-size: 13px; } .rv-dist div { display: flex; gap: 8px; align-items: center; }
+.rv-dist i { flex: 1; height: 8px; border-radius: 4px; background: var(--surface-2); overflow: hidden; } .rv-dist em { display: block; height: 100%; background: #f5b400; }
+.rv-list { display: grid; gap: 10px; } .rv-item { padding: 12px 14px; } .rv-c { margin: 6px 0; } .g-orders + .section-t + .rv-item, .modal .rv-item { padding: 6px 0; border-bottom: 1px solid var(--border); }
+
+.po-ord.online { border-left: 4px solid #7c3aed; } .pod-online { font-size: 12.5px; font-weight: 600; color: #6d28d9; background: #f3efff; margin: -2px -2px 8px; padding: 5px 10px; border-radius: 8px; }
+.pod-name { font-size: 18px; } .po-ord .g-slip { width: 56px; height: 74px; }
+
+.ci-main { height: 58px; font-size: 18px; justify-content: center; } .ci-main.ci-out { background: #e5484d; border-color: #e5484d; }
+.ci-st { background: var(--surface-2); border-radius: 10px; padding: 10px 12px; font-size: 14px; }
+.ci-ot { background: #fff4e0; color: #8a4b00; border-radius: 10px; padding: 10px 12px; margin-top: 8px; font-size: 14px; }
+.ci-res { padding: 6px 0; font-size: 15px; } .ci-res.bad { color: var(--bad); } .ci-late { background: var(--bad-bg); color: #9b1c1c; border-radius: 10px; padding: 8px 12px; font-size: 13.5px; margin: 4px 0 8px; }
+.ci-today { border-top: 1px solid var(--border); margin-top: 8px; padding-top: 6px; }
+
+.lq { background: var(--surface-2); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; } .lq i { display: block; height: 8px; border-radius: 4px; background: #e3e7ee; overflow: hidden; margin: 6px 0; } .lq em { display: block; height: 100%; background: #06c755; }
+.line-steps { padding-left: 20px; margin: 8px 0; line-height: 1.7; } .line-tbl td.c, .line-tbl th.c { text-align: center; } .line-tbl th.c { font-size: 11.5px; max-width: 90px; white-space: normal; }
+
+.sh-img { width: 52px; height: 52px; border-radius: 10px; background: #eef1f6 center/cover no-repeat; flex: none; cursor: pointer; display: grid; place-items: center; font-weight: 700; color: #97a1b3; font-size: 15px; }
+.sh-row { align-items: center; }
+.sh-edit .q-step input { min-width: 64px; } .sh-edit .q-step input::placeholder { font-size: 13px; }
