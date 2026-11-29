@@ -13,7 +13,7 @@ const crypto = require("crypto");
 const { Pool } = require("pg");
 
 const PORT = Number(process.env.PORT) || 3000;
-const BUILD_ID = "3.5.0";
+const BUILD_ID = "3.5.2";
 const INIT_ADMIN_USER = String(process.env.ADMIN_USER || "admin").trim();
 const INIT_ADMIN_PASS = String(process.env.ADMIN_PASS || "admin1234");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -4468,6 +4468,29 @@ async function poDecide(ctx, p, dec, rest) {
   await logActivity(ctx, st === "rejected" ? "po_rejected" : "po_approve", p.po_no + ": " + (okN.length ? "อนุมัติ " + okN.length + " รายการ" : "") + (noN.length ? (okN.length ? " · " : "") + "ไม่อนุมัติ " + noN.join(", ") : "") + (open ? " · ยังเหลือรอพิจารณา " + lines.filter(l => !l.st).length + " รายการ" : ""), p.branch_id);
   return { ok: true, status: st, approved: okN.length, rejected: noN.length };
 }
+// ยกเลิกใบสั่งซื้อที่อนุมัติแล้ว (ทั้งใบ หรือบางรายการ) — เฉพาะรายการที่ยังไม่ได้ซื้อ → กลับไปเป็นร่างในลิสต์ "ต้องซื้อ" พร้อมเหตุผล · ที่ซื้อแล้วไม่กระทบ
+route("POST", B + "/shopping/po/:id/cancel", async ctx => {
+  await needBranch(ctx, "stock", "view"); if (!stockBoss(ctx)) throw new HttpError(403, "ยกเลิกใบที่อนุมัติแล้วได้เฉพาะผู้จัดการ/ผู้อนุมัติสต็อก");
+  const p = (await pool.query("SELECT * FROM purchase_orders WHERE id=$1 AND branch_id=$2", [ctx.params.id, ctx.branch.id])).rows[0];
+  if (!p) throw new HttpError(404, "ไม่พบใบสั่งซื้อ"); if (p.status !== "approved") throw bad("ยกเลิกได้เฉพาะใบที่อนุมัติแล้วและยังซื้อไม่ครบ");
+  const reason = str((ctx.body || {}).reason, 300); if (!reason) throw bad("กรุณาเลือกเหตุผลที่ยกเลิก");
+  const want = Array.isArray(ctx.body.shopIds) && ctx.body.shopIds.length ? new Set(ctx.body.shopIds.map(String)) : null;
+  let lines = []; try { lines = JSON.parse(p.lines_json || "[]"); } catch (e) {}
+  const open = new Set((await pool.query("SELECT id FROM shop_items WHERE po_id=$1 AND status='open'", [p.id])).rows.map(r => r.id));
+  const names = [];
+  for (const l of lines) {
+    if (l.st === "no" || !open.has(l.shopId) || (want && !want.has(l.shopId))) continue;
+    l.st = "no"; l.reason = "ยกเลิก: " + reason; names.push(l.name);
+    await pool.query("UPDATE shop_items SET po_id=NULL, reject_reason=$2 WHERE id=$1", [l.shopId, "ยกเลิกจาก " + p.po_no + ": " + reason]); // กลับไปเป็นร่างใน "ต้องซื้อ"
+  }
+  if (!names.length) throw bad("ไม่มีรายการที่ยกเลิกได้ (รายการที่ซื้อแล้วยกเลิกไม่ได้ — ให้แก้ที่เอกสารรายจ่าย/สต็อก)");
+  const left = lines.some(l => l.st !== "no" && open.has(l.shopId) && !names.includes(l.name));
+  const anyBought = Number((await pool.query("SELECT COUNT(*)::int AS c FROM shop_items WHERE po_id=$1 AND status<>'open'", [p.id])).rows[0].c) > 0;
+  const st = left ? "approved" : anyBought ? "done" : "cancelled";
+  await pool.query("UPDATE purchase_orders SET lines_json=$1, status=$2, reason=CASE WHEN $2='cancelled' THEN $3 ELSE reason END WHERE id=$4", [JSON.stringify(lines), st, "ยกเลิก: " + reason, p.id]);
+  await logActivity(ctx, "po_cancelled", "ยกเลิกใบสั่งซื้อ " + p.po_no + (st === "cancelled" ? " ทั้งใบ" : " บางรายการ") + ": " + names.join(", ") + " · เหตุผล: " + reason, ctx.branch.id);
+  return { ok: true, status: st, cancelled: names.length };
+});
 async function closePoIfDone(poId) {
   if (!poId) return;
   const left = Number((await pool.query("SELECT COUNT(*) AS c FROM shop_items WHERE po_id=$1 AND status='open'", [poId])).rows[0].c) || 0;
