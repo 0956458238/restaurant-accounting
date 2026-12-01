@@ -13,7 +13,7 @@ const crypto = require("crypto");
 const { Pool } = require("pg");
 
 const PORT = Number(process.env.PORT) || 3000;
-const BUILD_ID = "3.6.1";
+const BUILD_ID = "3.7.0";
 const INIT_ADMIN_USER = String(process.env.ADMIN_USER || "admin").trim();
 const INIT_ADMIN_PASS = String(process.env.ADMIN_PASS || "admin1234");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -262,6 +262,10 @@ async function initDb() {
     ALTER TABLE shop_items ADD COLUMN IF NOT EXISTS po_id TEXT;
     ALTER TABLE shop_items ADD COLUMN IF NOT EXISTS reject_reason TEXT;
     ALTER TABLE shop_items ADD COLUMN IF NOT EXISTS bought_pack TEXT;
+    CREATE TABLE IF NOT EXISTS advance_deducts (id TEXT PRIMARY KEY, advance_id TEXT NOT NULL, run_id TEXT NOT NULL, branch_id TEXT, amount NUMERIC NOT NULL, created_at BIGINT);
+    CREATE INDEX IF NOT EXISTS idx_adv_ded ON advance_deducts(advance_id);
+    CREATE TABLE IF NOT EXISTS att_files (id TEXT PRIMARY KEY, branch_id TEXT NOT NULL, owner_kind TEXT NOT NULL, owner_id TEXT NOT NULL, filename TEXT, mime TEXT, size INT, data TEXT, created_by TEXT, created_at BIGINT);
+    CREATE INDEX IF NOT EXISTS idx_att_files_owner ON att_files(owner_kind, owner_id);
     ALTER TABLE shop_items ADD COLUMN IF NOT EXISTS record_id TEXT, ADD COLUMN IF NOT EXISTS need_rec BOOLEAN NOT NULL DEFAULT FALSE;
     CREATE TABLE IF NOT EXISTS shop_files (id TEXT PRIMARY KEY, branch_id TEXT NOT NULL, po_id TEXT, shop_ids TEXT, kind TEXT, filename TEXT, mime TEXT, size INT, data TEXT, created_by TEXT, created_at BIGINT);
     CREATE INDEX IF NOT EXISTS idx_shop_files_po ON shop_files(po_id);
@@ -3270,6 +3274,21 @@ route("GET", "/api/admin/overview", async ctx => {
   const tot = k => r2(out.reduce((a, x) => a + x[k], 0));
   return { from, to, branches: out, months, totals: { income: tot("income"), expense: tot("expense"), invest: tot("invest"), net: tot("net"), cashNet: tot("cashNet"), stockAdj: tot("stockAdj"), stockValue: tot("stockValue"), employees: out.reduce((a, x) => a + x.employees, 0) } };
 });
+/* ===== v3.7 สรุปยอดเบิกวัตถุดิบรายวัน (เบิกใช้ + ของเสีย) ===== */
+route("GET", B + "/stock/usage", async ctx => {
+  await needBranch(ctx, "stock", "view");
+  const to = isDate(ctx.query.to) ? ctx.query.to : todayBkk();
+  let from = isDate(ctx.query.from) ? ctx.query.from : (() => { const d = new Date(to + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() - 6); return d.toISOString().slice(0, 10); })();
+  if (from > to) throw bad("ช่วงวันที่ไม่ถูกต้อง");
+  const span = (Date.parse(to) - Date.parse(from)) / 864e5; if (span > 92) throw bad("เลือกช่วงได้ไม่เกิน 3 เดือน");
+  const showCost = stockBoss(ctx) || can(ctx, "expense", "view");
+  const { rows } = await pool.query(`SELECT m.move_date, m.item_id, m.kind, i.name, i.unit, i.category, SUM(ABS(m.qty))::float AS q,
+      SUM(COALESCE(ABS(m.amount), ABS(m.qty) * COALESCE(NULLIF(m.unit_cost,0), i.avg_cost)))::float AS v, COUNT(*)::int AS n
+    FROM stock_moves m JOIN stock_items i ON i.id=m.item_id
+    WHERE m.branch_id=$1 AND m.status='approved' AND m.kind IN ('out','waste') AND m.xfer_id IS NULL AND m.move_date BETWEEN $2 AND $3
+    GROUP BY m.move_date, m.item_id, m.kind, i.name, i.unit, i.category ORDER BY m.move_date`, [ctx.branch.id, from, to]);
+  return { from, to, showCost, rows: rows.map(r => ({ date: r.move_date, itemId: r.item_id, kind: r.kind, name: r.name, unit: r.unit || "", category: r.category || "", qty: r4(r.q), value: showCost ? r2(r.v) : null, count: r.n })) };
+});
 /* ===== v3.6 ราคาวัตถุดิบตามช่วงเวลา: ทุกครั้งที่ซื้อ/รับเข้า → ราคาต่อหน่วยหลัก ===== */
 async function pricePoints(bids, from, to, withExp) {
   const arr = "{" + bids.map(i => '"' + String(i).replace(/["\\]/g, "") + '"').join(",") + "}", out = [];
@@ -3917,7 +3936,7 @@ route("GET", B + "/summary", async ctx => {
   const map = {}; keys.forEach(k => { map[k] = { key: k, income: 0, expense: 0, invest: 0 }; });
   const tot = { income: 0, expense: 0, invest: 0, incomeCount: 0, expenseCount: 0, vatIn: 0, vatOut: 0 };
   ser.rows.forEach(r => { if (map[r.k]) map[r.k][r.type] += Number(r.s); tot[r.type] += Number(r.s); if (r.type !== "invest") tot[r.type + "Count"] += Number(r.c); });
-  const recs = await pool.query("SELECT type, rec_date, items_json, subtotal, discount, total, vat_amount, vat_mode, payment_channel, due_date, settled_at, settled_channel FROM records WHERE branch_id=$1 AND rec_date BETWEEN $2 AND $3", [bid, from, to]);
+  const recs = await pool.query("SELECT type, rec_date, items_json, subtotal, discount, total, vat_amount, vat_mode, payment_channel, due_date, settled_at, settled_date, settled_channel FROM records WHERE branch_id=$1 AND rec_date BETWEEN $2 AND $3", [bid, from, to]);
   const cat = { income: {}, expense: {}, invest: {} }, pay = { income: {}, expense: {} };
   // สรุปตามช่องทางรับ/ชำระเงิน: ช่องทางเงินจริง / ช่องทางเครดิต (ยังไม่ตัดเงิน) / ค้างโดยยังไม่ระบุช่องทาง
   const chRows = await pool.query("SELECT name, is_credit FROM lists WHERE branch_id=$1 AND kind='payment_channel' ORDER BY sort_order", [bid]);
@@ -3926,10 +3945,14 @@ route("GET", B + "/summary", async ctx => {
   const chAdd = (group, name, r) => { const k = group + "|" + name; const o = chMap[k] = chMap[k] || { group, name, income: 0, out: 0, count: 0, incomeCount: 0, outCount: 0 };
     const t = Number(r.total) || 0; if (r.type === "income") { o.income += t; o.incomeCount++; } else { o.out += t; o.outCount++; } o.count++; };
   const incomeByDay = {};
+  // เอกสารเดือนก่อนๆ ที่มาชำระในช่วงนี้ → เงินเข้า/ออกบัญชีในช่วงนี้
+  (await pool.query("SELECT type, total, settled_channel FROM records WHERE branch_id=$1 AND settled_at IS NOT NULL AND settled_channel IS NOT NULL AND settled_date BETWEEN $2 AND $3 AND rec_date < $2", [bid, from, to])).rows.forEach(r => chAdd("cash", r.settled_channel, r));
   recs.rows.forEach(r => {
     const due = !!(r.due_date && r.due_date !== "");
+    // รายรับ/รายจ่ายนับตามวันที่เอกสาร (ข้างบน) · ส่วน "เงินเข้า/ออกบัญชี" ของรายการค้างชำระ นับตามวันที่ชำระจริง (v3.7)
     if (!due) chAdd("cash", r.payment_channel || "ไม่ระบุช่องทาง", r);
-    else if (r.settled_at && r.settled_channel) chAdd("cash", r.settled_channel, r);
+    else if (r.settled_at && r.settled_channel && (r.settled_date || r.rec_date) <= to) { if ((r.settled_date || r.rec_date) >= from) chAdd("cash", r.settled_channel, r); }
+    else if (r.settled_at && r.settled_channel) chAdd("unsettled", r.settled_channel + " (ชำระหลังช่วงนี้ " + r.settled_date + ")", r);
     else if (r.payment_channel && creditSet.has(r.payment_channel)) chAdd("credit", r.payment_channel, r);
     else chAdd("unsettled", r.payment_channel ? r.payment_channel + " (ยังไม่ชำระ)" : "ยังไม่ระบุช่องทาง (ค้างชำระ)", r);
     if (r.type === "income") incomeByDay[r.rec_date] = (incomeByDay[r.rec_date] || 0) + Number(r.total);
@@ -4097,17 +4120,19 @@ route("DELETE", B + "/transfers/:id", async ctx => {
 /* ================= สต็อกสินค้า ================= */
 // คำนวณยอดคงเหลือ + ต้นทุนเฉลี่ยถ่วงน้ำหนักใหม่ทั้งหมดของสินค้า 1 ตัว (รองรับการแก้ไข/ลบย้อนหลัง)
 /* หน่วยนับหลายหน่วย (v2.7): สต็อกเก็บเป็น "หน่วยหลัก" เสมอ · หน่วยอื่น = [{n:"ถุง", f:2}] หมายถึง 1 ถุง = 2 หน่วยหลัก */
-function parseUnits(v) { try { const a = typeof v === "string" ? JSON.parse(v || "[]") : v; return Array.isArray(a) ? a.filter(u => u && u.n && Number(u.f) > 0).map(u => ({ n: String(u.n), f: Number(u.f) })) : []; } catch (e) { return []; } }
+function parseUnits(v) { try { const a = typeof v === "string" ? JSON.parse(v || "[]") : v; return Array.isArray(a) ? a.filter(u => u && u.n && Number(u.f) > 0).map(u => Number(u.a) > 0 && Number(u.b) > 0 ? { n: String(u.n), f: Number(u.f), a: Number(u.a), b: Number(u.b) } : { n: String(u.n), f: Number(u.f) }) : []; } catch (e) { return []; } }
 function cleanUnits(v, base) {
   const out = [];
   for (const u of (Array.isArray(v) ? v : []).slice(0, 8)) {
-    const n = str(u && (u.n || u.name), 30), f = r4(num(u && (u.f || u.factor), 0));
+    // v3.7 ใส่ได้ทั้ง 2 ฝั่ง: "a [หน่วยนี้] = b [หน่วยหลัก]" เช่น 2 กก. = 1 ถุง → f = b / a (เก็บละเอียด ไม่ปัดเหลือ 4 ตำแหน่ง)
+    const a = num(u && u.a, 0), bq = num(u && u.b, 0);
+    const n = str(u && (u.n || u.name), 30), f = a > 0 && bq > 0 ? Math.round(bq / a * 1e9) / 1e9 : Math.round(num(u && (u.f || u.factor), 0) * 1e9) / 1e9;
     if (!n && !f) continue;
     if (!n) throw bad("กรุณาใส่ชื่อหน่วยอื่น");
     if (!(f > 0)) throw bad("หน่วย \"" + n + "\" ต้องระบุว่าเท่ากับกี่ " + (base || "หน่วยหลัก") + " (มากกว่า 0)");
     if (base && n.toLowerCase() === base.toLowerCase()) throw bad("หน่วย \"" + n + "\" ซ้ำกับหน่วยหลัก");
     if (out.some(x => x.n.toLowerCase() === n.toLowerCase())) throw bad("หน่วย \"" + n + "\" ซ้ำ");
-    out.push({ n, f });
+    out.push(a > 0 && bq > 0 ? { n, f, a: r4(a), b: r4(bq) } : { n, f });
   }
   return out;
 }
@@ -4927,7 +4952,17 @@ function payItemOut(r) {
     sso: Number(r.sso), tax: Number(r.tax), advance: Number(r.advance), absentDeduct: Number(r.absent_deduct), otherDeduct: Number(r.other_deduct),
     gross: Number(r.gross), totalDeduct: Number(r.total_deduct), net: Number(r.net), note: r.note || "", links: parseLinks(r.links_json) };
 }
-function parseLinks(j) { let x = {}; try { x = JSON.parse(j || "{}") || {}; } catch (e) {} return { leaveIds: Array.isArray(x.leaveIds) ? x.leaveIds : [], advanceIds: Array.isArray(x.advanceIds) ? x.advanceIds : [], otIds: Array.isArray(x.otIds) ? x.otIds : [], attendanceDays: x.attendanceDays == null ? null : Number(x.attendanceDays) }; }
+function parseLinks(j) { let x = {}; try { x = JSON.parse(j || "{}") || {}; } catch (e) {}
+  const advanceIds = Array.isArray(x.advanceIds) ? x.advanceIds : [];
+  // v3.7 หักเงินเบิกรายรายการ (หักบางส่วนได้): advances = [{id, amount}] · amount=null = หักยอดคงเหลือทั้งหมด (ข้อมูลเก่า)
+  const advances = Array.isArray(x.advances) ? x.advances.filter(a => a && a.id).map(a => ({ id: String(a.id), amount: a.amount == null ? null : Number(a.amount) })) : advanceIds.map(id => ({ id, amount: null }));
+  return { leaveIds: Array.isArray(x.leaveIds) ? x.leaveIds : [], advanceIds: advances.map(a => a.id), advances, otIds: Array.isArray(x.otIds) ? x.otIds : [], attendanceDays: x.attendanceDays == null ? null : Number(x.attendanceDays) }; }
+// ยอดที่หักคืนแล้วของเงินเบิกแต่ละรายการ (จากงวดเงินเดือนที่จ่ายแล้ว)
+async function advDeducted(ids, exceptRun) {
+  const m = {}; if (!ids.length) return m;
+  (await pool.query("SELECT advance_id, SUM(amount)::float AS s FROM advance_deducts WHERE advance_id = ANY($1::text[])" + (exceptRun ? " AND run_id<>$2" : "") + " GROUP BY advance_id", exceptRun ? [pgArr(ids), exceptRun] : [pgArr(ids)])).rows.forEach(r => { m[r.advance_id] = Number(r.s); });
+  return m;
+}
 const pgArr = ids => "{" + ids.map(i => '"' + String(i).replace(/["\\]/g, "") + '"').join(",") + "}";
 async function runOut(run, withItems) {
   const items = withItems ? (await pool.query("SELECT * FROM payroll_items WHERE run_id=$1 ORDER BY sort_order, id", [run.id])).rows.map(payItemOut) : null;
@@ -4987,9 +5022,22 @@ route("PUT", B + "/payroll/runs/:id", async ctx => {
     for (const it of b.items) {
       const row = byId[it.id]; if (!row) continue;
       let emp = {}; try { emp = JSON.parse(row.emp_json || "{}"); } catch (e) {}
+      let links = parseLinks(row.links_json);
+      if (Array.isArray(it.advances)) { // เลือกรายการเบิกที่จะหักในงวดนี้ (หักบางส่วนได้)
+        const sel = []; const ids = it.advances.map(a => String(a && a.id || "")).filter(Boolean);
+        const rows = ids.length ? (await pool.query("SELECT * FROM advances WHERE id = ANY($1::text[]) AND branch_id=$2", [pgArr(ids), ctx.branch.id])).rows : [];
+        const ded = await advDeducted(ids, run.id);
+        for (const a of it.advances) { const r = rows.find(x => x.id === String(a.id)); if (!r) throw bad("ไม่พบรายการเบิกเงิน");
+          if (r.employee_id !== row.employee_id) throw bad("รายการเบิกไม่ใช่ของพนักงานคนนี้"); if (r.status !== "approved") throw bad("รายการเบิกของ " + r.emp_name + " ยังไม่ได้อนุมัติ");
+          const left = r2(Number(r.amount) - (ded[r.id] || 0)), amt = a.amount == null || a.amount === "" ? left : r2(num(a.amount, NaN));
+          if (!(amt > 0)) throw bad("ยอดหักเงินเบิกต้องมากกว่า 0"); if (amt > left + 0.001) throw bad("หักเงินเบิกของ " + r.emp_name + " ได้ไม่เกินยอดคงเหลือ " + left.toFixed(2) + " บาท");
+          sel.push({ id: r.id, amount: amt }); }
+        links = { ...links, advances: sel, advanceIds: sel.map(a => a.id) };
+        if (sel.length) it.advance = r2(sel.reduce((s, a) => s + a.amount, 0));
+      }
       const c = calcPayItem({ ...it, payType: row.pay_type, ssoEnabled: emp.sso !== false }, st, run.period);
-      await pool.query(`UPDATE payroll_items SET rate=$1,work_days=$2,base=$3,ot_hours=$4,ot_rate=$5,ot_amount=$6,allowance=$7,bonus=$8,other_income=$9,sso=$10,tax=$11,advance=$12,absent_deduct=$13,other_deduct=$14,gross=$15,total_deduct=$16,net=$17,note=$18 WHERE id=$19`,
-        [c.rate, c.workDays, c.base, c.otHours, c.otRate, c.otAmount, c.allowance, c.bonus, c.otherIncome, c.sso, c.tax, c.advance, c.absentDeduct, c.otherDeduct, c.gross, c.totalDeduct, c.net, c.note, row.id]);
+      await pool.query(`UPDATE payroll_items SET rate=$1,work_days=$2,base=$3,ot_hours=$4,ot_rate=$5,ot_amount=$6,allowance=$7,bonus=$8,other_income=$9,sso=$10,tax=$11,advance=$12,absent_deduct=$13,other_deduct=$14,gross=$15,total_deduct=$16,net=$17,note=$18,links_json=$20 WHERE id=$19`,
+        [c.rate, c.workDays, c.base, c.otHours, c.otRate, c.otAmount, c.allowance, c.bonus, c.otherIncome, c.sso, c.tax, c.advance, c.absentDeduct, c.otherDeduct, c.gross, c.totalDeduct, c.net, c.note, row.id, JSON.stringify(links)]);
     }
   }
   if (Array.isArray(b.removeIds)) for (const rid of b.removeIds) await pool.query("DELETE FROM payroll_items WHERE id=$1 AND run_id=$2", [String(rid), run.id]);
@@ -5026,6 +5074,12 @@ route("POST", B + "/payroll/runs/:id/pay", async ctx => {
   const leaveIds = [...new Set(r.items.flatMap(i => i.links.leaveIds))], advIds = [...new Set(r.items.flatMap(i => i.links.advanceIds))];
   if (leaveIds.length) { const c = await pool.query("SELECT emp_name FROM leaves WHERE id = ANY($1::text[]) AND (status<>'approved' OR (payroll_run_id IS NOT NULL AND payroll_run_id<>$2))", [pgArr(leaveIds), run.id]);
     if (c.rows.length) throw bad("รายการลาของ " + c.rows.map(x => x.emp_name).join(", ") + " ถูกหักในงวดอื่นแล้วหรือถูกยกเลิก — กด \"ดึงข้อมูลอัตโนมัติ\" ใหม่ก่อนจ่าย"); }
+  const advRows = advIds.length ? (await pool.query("SELECT * FROM advances WHERE id = ANY($1::text[])", [pgArr(advIds)])).rows : [];
+  const advDed = await advDeducted(advIds, run.id), advPlan = [];
+  for (const it of r.items) for (const a of (it.links.advances || [])) { const x = advRows.find(y => y.id === a.id); if (!x) continue;
+    const left = r2(Number(x.amount) - (advDed[x.id] || 0)), amt = a.amount == null ? left : r2(a.amount);
+    if (x.status === "approved" && amt > left + 0.001) throw bad("เงินเบิกของ " + x.emp_name + " เหลือให้หักแค่ " + left.toFixed(2) + " บาท (ถูกหักในงวดอื่นไปแล้ว) — แก้ยอดหักก่อน");
+    if (amt > 0) { advPlan.push({ id: x.id, amount: amt, full: amt >= left - 0.001 }); advDed[x.id] = (advDed[x.id] || 0) + amt; } }
   if (advIds.length) { const c = await pool.query("SELECT emp_name FROM advances WHERE id = ANY($1::text[]) AND (status<>'approved' OR (payroll_run_id IS NOT NULL AND payroll_run_id<>$2))", [pgArr(advIds), run.id]);
     if (c.rows.length) throw bad("เงินเบิกของ " + c.rows.map(x => x.emp_name).join(", ") + " ถูกหักในงวดอื่นแล้วหรือถูกยกเลิก — กด \"ดึงข้อมูลอัตโนมัติ\" ใหม่ก่อนจ่าย"); }
   const lists = await pool.query("SELECT name FROM lists WHERE branch_id=$1 AND kind='expense_category'", [ctx.branch.id]);
@@ -5045,7 +5099,8 @@ route("POST", B + "/payroll/runs/:id/pay", async ctx => {
   await pool.query("UPDATE records SET source='payroll', ref_id=$1 WHERE id=$2", [run.id, rec.id]);
   await pool.query("UPDATE payroll_runs SET status='paid', record_id=$1, payment_channel=$2, pay_date=$3, paid_at=$4, paid_by=$5 WHERE id=$6", [rec.id, ctx.body.paymentChannel, date, now(), ctx.session.actor, run.id]);
   if (leaveIds.length) await pool.query("UPDATE leaves SET payroll_run_id=$1 WHERE id = ANY($2::text[])", [run.id, pgArr(leaveIds)]);
-  if (advIds.length) await pool.query("UPDATE advances SET payroll_run_id=$1 WHERE id = ANY($2::text[])", [run.id, pgArr(advIds)]);
+  for (const a of advPlan) { await pool.query("INSERT INTO advance_deducts (id,advance_id,run_id,branch_id,amount,created_at) VALUES ($1,$2,$3,$4,$5,$6)", [uid(), a.id, run.id, ctx.branch.id, a.amount, now()]);
+    if (a.full) await pool.query("UPDATE advances SET payroll_run_id=$1 WHERE id=$2", [run.id, a.id]); } // หักครบแล้ว = ปิดรายการเบิก
   const otIds = [...new Set(r.items.flatMap(i => (i.links && i.links.otIds) || []))];
   if (otIds.length) await pool.query("UPDATE ot_requests SET payroll_run_id=$1 WHERE id = ANY($2::text[]) AND status='approved'", [run.id, pgArr(otIds)]);
   await logActivity(ctx, "payroll_pay", "จ่ายเงินเดือน " + label + " สุทธิ ฿" + r.net.toFixed(2) + " → เอกสาร " + rec.docNo, ctx.branch.id);
@@ -5060,6 +5115,7 @@ route("POST", B + "/payroll/runs/:id/unpay", async ctx => {
   // ปลดการผูกรายการลา/เบิก ให้กลับไปหักได้ใหม่
   await pool.query("UPDATE leaves SET payroll_run_id=NULL WHERE payroll_run_id=$1", [run.id]);
   await pool.query("UPDATE advances SET payroll_run_id=NULL WHERE payroll_run_id=$1", [run.id]);
+  await pool.query("DELETE FROM advance_deducts WHERE run_id=$1", [run.id]);
   await pool.query("UPDATE ot_requests SET payroll_run_id=NULL WHERE payroll_run_id=$1", [run.id]);
   await logActivity(ctx, "payroll_unpay", "ยกเลิกการจ่ายเงินเดือนงวด " + run.period + " (ลบเอกสารรายจ่ายที่สร้างอัตโนมัติ)", ctx.branch.id);
   return { ok: true };
@@ -5153,7 +5209,8 @@ function advOut(r) {
   return { id: r.id, employeeId: r.employee_id, empName: r.emp_name || "", amount: Number(r.amount), date: r.req_date, deductPeriod: r.deduct_period, reason: r.reason || "",
     status: r.status, requestedBy: r.requested_by || "", createdAt: Number(r.created_at), approvedBy: r.approved_by || "", approvedAt: Number(r.approved_at) || null,
     rejectReason: r.reject_reason || "", payChannel: r.pay_channel || "", payDate: r.pay_date || "", recordId: r.record_id || "", docNo: r.doc_no || "",
-    payrollRunId: r.payroll_run_id || "", payrollPeriod: r.run_period || "" };
+    payrollRunId: r.payroll_run_id || "", payrollPeriod: r.run_period || "",
+    deducted: r2(Number(r.deducted) || 0), remaining: r.status === "approved" ? r2(Number(r.amount) - (Number(r.deducted) || 0)) : 0, photos: Number(r.photos) || 0 };
 }
 async function approveAdvance(ctx, a, channel, date) {
   const ch = (await pool.query("SELECT is_credit FROM lists WHERE branch_id=$1 AND kind='payment_channel' AND name=$2", [ctx.branch.id, channel])).rows[0];
@@ -5167,6 +5224,7 @@ async function approveAdvance(ctx, a, channel, date) {
     paymentChannel: channel, note: "สร้างอัตโนมัติจากการอนุมัติเบิกเงินล่วงหน้า · จะหักคืนในงวดเงินเดือน " + a.deduct_period } };
   const rec = await saveRecord(sub, null);
   await pool.query("UPDATE records SET source='advance', ref_id=$1 WHERE id=$2", [a.id, rec.id]);
+  await attFilesToRecord("advance", a.id, rec.id);
   await pool.query("UPDATE advances SET status='approved', approved_by=$1, approved_at=$2, pay_channel=$3, pay_date=$4, record_id=$5, reject_reason=NULL WHERE id=$6",
     [ctx.session.actor, now(), channel, d, rec.id, a.id]);
   return rec;
@@ -5176,23 +5234,71 @@ route("GET", B + "/advances", async ctx => {
   const { from, to } = rangeOf(ctx.query);
   const params = [ctx.branch.id, from, to]; let where = "a.branch_id=$1 AND a.req_date BETWEEN $2 AND $3";
   if (["pending", "approved", "rejected", "cancelled"].includes(ctx.query.status)) { params.push(ctx.query.status); where += " AND a.status=$" + params.length; }
-  const { rows } = await pool.query(`SELECT a.*, r.doc_no, p.period AS run_period FROM advances a LEFT JOIN records r ON r.id=a.record_id LEFT JOIN payroll_runs p ON p.id=a.payroll_run_id
+  const { rows } = await pool.query(`SELECT a.*, r.doc_no, p.period AS run_period, (SELECT COALESCE(SUM(d.amount),0) FROM advance_deducts d WHERE d.advance_id=a.id)::float AS deducted,
+    (SELECT COUNT(*) FROM att_files f WHERE f.owner_kind='advance' AND f.owner_id=a.id)::int AS photos FROM advances a LEFT JOIN records r ON r.id=a.record_id LEFT JOIN payroll_runs p ON p.id=a.payroll_run_id
     WHERE ${where} ORDER BY a.req_date DESC, a.created_at DESC LIMIT 2000`, params);
-  // ยอดเบิกที่ยังไม่ได้หักคืน (ทุกช่วงเวลา)
-  const out = await pool.query("SELECT COALESCE(SUM(amount),0)::float AS s, COUNT(*)::int AS c FROM advances WHERE branch_id=$1 AND status='approved' AND payroll_run_id IS NULL", [ctx.branch.id]);
+  // ยอดเบิกที่ยังไม่ได้หักคืน (ทุกช่วงเวลา) — หักบางส่วนแล้วนับเฉพาะยอดคงเหลือ
+  const out = await pool.query("SELECT COALESCE(SUM(a.amount - (SELECT COALESCE(SUM(d.amount),0) FROM advance_deducts d WHERE d.advance_id=a.id)),0)::float AS s, COUNT(*)::int AS c FROM advances a WHERE a.branch_id=$1 AND a.status='approved' AND a.payroll_run_id IS NULL", [ctx.branch.id]);
   return { from, to, advances: rows.map(advOut), outstanding: { amount: r2(out.rows[0].s), count: Number(out.rows[0].c) }, canApprove: !!ctx.perms.approve.advance };
+});
+// เงินเบิกที่ยังหักไม่ครบของพนักงาน (ใช้ตอนคีย์เงินเดือน เลือกหักทั้งหมด/บางส่วน)
+route("GET", B + "/advances/open", async ctx => {
+  await needBranch(ctx, ["payroll", "advance"], "view");
+  const eid = str(ctx.query.employeeId, 100), runId = str(ctx.query.runId, 100);
+  const rows = (await pool.query("SELECT * FROM advances WHERE branch_id=$1 AND employee_id=$2 AND status='approved' ORDER BY req_date, created_at", [ctx.branch.id, eid])).rows;
+  const ded = await advDeducted(rows.map(r => r.id), runId || null);
+  return { advances: rows.map(r => ({ ...advOut(r), deducted: r2(ded[r.id] || 0), remaining: r2(Number(r.amount) - (ded[r.id] || 0)) })).filter(a => a.remaining > 0.004) };
+});
+// รูปแนบของคำขอเบิกเงิน → คัดลอกเข้าเอกสารรายจ่ายเมื่ออนุมัติ
+async function attFilesAdd(ctx, kind, ownerId, list) {
+  for (const f of (Array.isArray(list) ? list : []).slice(0, 10)) { const x = shopFileCheck(f);
+    await pool.query("INSERT INTO att_files (id,branch_id,owner_kind,owner_id,filename,mime,size,data,created_by,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)", [uid(), ctx.branch.id, kind, ownerId, x.filename, x.mime, x.size, x.data, ctx.session.actor, now()]); }
+}
+async function attFilesToRecord(kind, ownerId, recId) {
+  const fl = (await pool.query("SELECT id FROM att_files WHERE owner_kind=$1 AND owner_id=$2 ORDER BY created_at", [kind, ownerId])).rows;
+  for (const f of fl) { if ((await pool.query("SELECT 1 FROM files WHERE record_id=$1 AND src_id=$2", [recId, f.id])).rows[0]) continue;
+    await pool.query("INSERT INTO files (id,record_id,branch_id,filename,mime,size,data,created_by,created_at,src_id) SELECT $1,$2,branch_id,filename,mime,size,data,created_by,$3,id FROM att_files WHERE id=$4", [uid(), recId, now(), f.id]); }
+}
+route("GET", B + "/advances/:id/files", async ctx => {
+  await needBranch(ctx, "advance", "view");
+  const rows = (await pool.query("SELECT id, filename, mime, size, created_by, created_at FROM att_files WHERE owner_kind='advance' AND owner_id=$1 AND branch_id=$2 ORDER BY created_at", [ctx.params.id, ctx.branch.id])).rows;
+  return { files: rows.map(f => ({ id: f.id, filename: f.filename, mime: f.mime, size: Number(f.size), createdBy: f.created_by || "", createdAt: Number(f.created_at) })) };
+});
+route("GET", B + "/att-files/:fid", async (ctx, req, res) => {
+  await needBranch(ctx, ["advance", "expense"], "view");
+  const f = (await pool.query("SELECT * FROM att_files WHERE id=$1 AND branch_id=$2", [ctx.params.fid, ctx.branch.id])).rows[0];
+  if (!f) throw new HttpError(404, "ไม่พบไฟล์");
+  const buf = Buffer.from(f.data, "base64");
+  res.writeHead(200, { "Content-Type": f.mime, "Content-Length": buf.length, "Cache-Control": "private, max-age=3600", "Content-Disposition": "inline; filename*=UTF-8''" + encodeURIComponent(f.filename || "file"), "X-Content-Type-Options": "nosniff" });
+  res.end(buf); return undefined;
+});
+route("POST", B + "/advances/:id/files", async ctx => {
+  await needBranch(ctx, "advance", "edit");
+  const a = (await pool.query("SELECT * FROM advances WHERE id=$1 AND branch_id=$2", [ctx.params.id, ctx.branch.id])).rows[0]; if (!a) throw new HttpError(404, "ไม่พบรายการเบิก");
+  if (Number((await pool.query("SELECT COUNT(*)::int AS c FROM att_files WHERE owner_kind='advance' AND owner_id=$1", [a.id])).rows[0].c) >= 10) throw bad("แนบได้สูงสุด 10 รูป");
+  await attFilesAdd(ctx, "advance", a.id, [ctx.body]);
+  if (a.record_id) await attFilesToRecord("advance", a.id, a.record_id);
+  return { ok: true };
+});
+route("DELETE", B + "/att-files/:fid", async ctx => {
+  await needBranch(ctx, "advance", "edit");
+  const f = (await pool.query("SELECT * FROM att_files WHERE id=$1 AND branch_id=$2", [ctx.params.fid, ctx.branch.id])).rows[0]; if (!f) throw new HttpError(404, "ไม่พบไฟล์");
+  await pool.query("DELETE FROM att_files WHERE id=$1", [f.id]); await pool.query("DELETE FROM files WHERE src_id=$1", [f.id]);
+  return { ok: true };
 });
 route("POST", B + "/advances", async ctx => {
   await needBranch(ctx, "advance", "edit");
   const b = ctx.body || {};
   const e = await getEmp(ctx, b.employeeId);
   const amount = r2(num(b.amount, NaN)); if (!isFinite(amount) || amount <= 0) throw bad("จำนวนเงินต้องมากกว่า 0");
+  (Array.isArray(b.photos) ? b.photos : []).slice(0, 10).forEach(shopFileCheck);
   if (amount > 1000000) throw bad("จำนวนเงินมากเกินไป");
   const date = isDate(b.date) ? b.date : todayBkk();
   const period = isPeriod(b.deductPeriod) ? b.deductPeriod : date.slice(0, 7);
   const id = uid();
   await pool.query(`INSERT INTO advances (id,branch_id,employee_id,emp_name,amount,req_date,deduct_period,reason,status,requested_by,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9,$10)`,
     [id, ctx.branch.id, e.id, e.name, amount, date, period, str(b.reason, 300), ctx.session.actor, now()]);
+  await attFilesAdd(ctx, "advance", id, b.photos);
   let rec = null;
   if (b.approveNow && ctx.perms.approve.advance) {
     const a = (await pool.query("SELECT * FROM advances WHERE id=$1", [id])).rows[0];
@@ -5507,6 +5613,8 @@ async function attPunch(b, e, action, logCtx, o) {
   const todays = async () => (await pool.query("SELECT * FROM attendance WHERE employee_id=$1 AND work_date=$2 ORDER BY at", [e.id, day])).rows.map(attOut);
   const today = await todays();
   const last = today[today.length - 1];
+  // กันกดซ้ำ (เช็คอินด้วย GPS): ลงเวลาไปไม่ถึง 3 นาที ไม่ให้กดสลับเป็นเข้า/ออกอีก
+  if (gps && action === "auto" && last && t - Number(last.at) < 3 * 60000) throw bad("เพิ่งลง" + (last.kind === "in" ? "เวลาเข้า" : "เวลาออก") + "ไปเมื่อ " + new Date(Number(last.at) + 7 * 3600000).toISOString().slice(11, 16) + " น. — บันทึกเรียบร้อยแล้ว ไม่ต้องกดซ้ำ");
   if (action === "auto") action = last && last.kind === "in" ? "out" : "in";
   if (action === "in" && last && last.kind === "in") throw bad("เช็คอินไปแล้วเมื่อ " + new Date(last.at + 7 * 3600000).toISOString().slice(11, 16) + " น. — กดเช็คเอาท์เมื่อเลิกงาน");
   if (action === "out" && (!last || last.kind !== "in")) throw bad("ยังไม่ได้เช็คอินวันนี้");
@@ -5896,11 +6004,13 @@ route("POST", B + "/payroll/runs/:id/autofill", async ctx => {
     if (useAtt) { p.workDays = att; summary.attendance++; }
     // พนักงานรายวันที่ใช้วันทำงานจากเช็คอิน: วันขาด/ลาไม่รับค่าจ้างไม่ถูกนับเป็นวันทำงานอยู่แล้ว จึงไม่หักซ้ำ
     p.absentDeduct = r2(lv.reduce((a, l) => a + (useAtt && NO_WORK_KINDS.includes(l.kind) ? 0 : Number(l.deduct)), 0));
-    p.advance = r2(ad.reduce((a, x) => a + Number(x.amount), 0));
+    const adDed = await advDeducted(ad.map(x => x.id), run.id);
+    const adSel = ad.map(x => ({ id: x.id, amount: r2(Number(x.amount) - (adDed[x.id] || 0)) })).filter(x => x.amount > 0);
+    p.advance = r2(adSel.reduce((a, x) => a + x.amount, 0));
     if (ots.length) { p.otHours = r2(ots.reduce((a, x) => a + Number(x.m), 0) / 60); summary.ot = (summary.ot || 0) + ots.length; }
     summary.leaves += lv.length; summary.advances += ad.length;
     const c = calcPayItem(p, st, run.period);
-    const links = { leaveIds: lv.map(l => l.id), advanceIds: ad.map(x => x.id), otIds: ots.map(x => x.id), attendanceDays: useAtt ? att : null };
+    const links = { leaveIds: lv.map(l => l.id), advanceIds: adSel.map(x => x.id), advances: adSel, otIds: ots.map(x => x.id), attendanceDays: useAtt ? att : null };
     await pool.query(`UPDATE payroll_items SET work_days=$1,base=$2,sso=$3,advance=$4,absent_deduct=$5,gross=$6,total_deduct=$7,net=$8,links_json=$9,ot_hours=$11,ot_amount=$12 WHERE id=$10`,
       [c.workDays, c.base, c.sso, c.advance, c.absentDeduct, c.gross, c.totalDeduct, c.net, JSON.stringify(links), row.id, c.otHours, c.otAmount]);
   }
@@ -5931,6 +6041,8 @@ function readBody(req, limit) {
   });
 }
 const staticCache = new Map();
+// ใส่เลขเวอร์ชันท้ายไฟล์ app.js / app.css → iPhone/iPad โหลดไฟล์ใหม่ทุกครั้งที่อัปเดตเวอร์ชัน (ไม่ค้างของเก่า)
+const verHtml = html => String(html).replace(/(src|href)="\/app\.(js|css)"/g, (m, a, x) => `${a}="/app.${x}?v=${BUILD_ID}"`);
 function serveStatic(req, res, pathname) {
   let rel = decodeURIComponent(pathname).replace(/\\/g, "/");
   if (rel === "/" || !path.extname(rel)) rel = "/index.html";
@@ -5939,6 +6051,7 @@ function serveStatic(req, res, pathname) {
   fs.readFile(full, (err, data) => {
     if (err) return sendBody(req, res, 404, "not found", "text/plain");
     const ext = path.extname(full);
+    if (ext === ".html") data = verHtml(data);
     sendBody(req, res, 200, data, MIME[ext] || "application/octet-stream", { "Cache-Control": ext === ".html" ? "no-cache" : "public, max-age=300" });
   });
 }
@@ -5954,7 +6067,7 @@ async function servePublicPage(req, res, kind, code) {
     if (err) return sendBody(req, res, 404, "not found", "text/plain");
     const e = x => String(x).replace(/[&<>"]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
     html = html.replace(/<title>[^<]*<\/title>/, `<title>${e(title)}</title><meta property="og:title" content="${e(title)}"><meta property="og:description" content="${e(desc)}"><meta name="description" content="${e(desc)}">`);
-    sendBody(req, res, 200, html, MIME[".html"], { "Cache-Control": "no-cache" });
+    sendBody(req, res, 200, verHtml(html), MIME[".html"], { "Cache-Control": "no-cache" });
   });
 }
 const server = http.createServer(async (req, res) => {
