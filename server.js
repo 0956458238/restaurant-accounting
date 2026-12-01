@@ -13,7 +13,7 @@ const crypto = require("crypto");
 const { Pool } = require("pg");
 
 const PORT = Number(process.env.PORT) || 3000;
-const BUILD_ID = "3.8.0";
+const BUILD_ID = "3.9.1";
 const INIT_ADMIN_USER = String(process.env.ADMIN_USER || "admin").trim();
 const INIT_ADMIN_PASS = String(process.env.ADMIN_PASS || "admin1234");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -279,6 +279,8 @@ async function initDb() {
       created_by TEXT, created_at BIGINT, approved_by TEXT, approved_at BIGINT, reason TEXT);
     CREATE INDEX IF NOT EXISTS idx_po_branch ON purchase_orders(branch_id, status);
     ALTER TABLE users ADD COLUMN IF NOT EXISTS photo TEXT;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_hash TEXT;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS employee_id TEXT;
     ALTER TABLE stock_moves ADD COLUMN IF NOT EXISTS xfer_id TEXT, ADD COLUMN IF NOT EXISTS xfer_dir TEXT, ADD COLUMN IF NOT EXISTS xfer_branch TEXT;
     CREATE TABLE IF NOT EXISTS businesses (
       id TEXT PRIMARY KEY, name TEXT NOT NULL, address TEXT, tax_id TEXT, phone TEXT, logo TEXT, kind TEXT, sort_order BIGINT, created_at BIGINT);
@@ -403,18 +405,19 @@ async function loadSession(req, urlObj) {
   const { rows } = await pool.query(
     `SELECT s.*, a.username, a.name AS admin_name, a.active AS admin_active, a.must_change, b.name AS branch_name, b.active AS branch_active,
        u.username AS user_username, u.name AS user_name, u.active AS user_active, u.must_change AS user_must_change, u.all_branches AS user_all_branches,
-       u.branch_ids AS user_branch_ids, u.perms AS user_perms, u.approve_stock AS user_approve_stock, u.approve_leave AS user_approve_leave, u.approve_advance AS user_approve_advance
-     FROM sessions s LEFT JOIN admins a ON a.id=s.admin_id LEFT JOIN branches b ON b.id=s.branch_id LEFT JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1`, [sha256(token)]);
+       u.branch_ids AS user_branch_ids, u.perms AS user_perms, u.approve_stock AS user_approve_stock, u.approve_leave AS user_approve_leave, u.approve_advance AS user_approve_advance, u.employee_id AS user_employee_id, e.active AS emp_active
+     FROM sessions s LEFT JOIN admins a ON a.id=s.admin_id LEFT JOIN branches b ON b.id=s.branch_id LEFT JOIN users u ON u.id=s.user_id LEFT JOIN employees e ON e.id=u.employee_id WHERE s.token_hash=$1`, [sha256(token)]);
   const s = rows[0]; if (!s) return null;
   const st = await getSettings();
   const idle = s.kind === "admin" ? num(st.admin_idle_min, 30) * 60000 : num(st.branch_idle_hours, 12) * 3600000;
   if (now() - Number(s.last_seen) > idle) { await pool.query("DELETE FROM sessions WHERE token_hash=$1", [s.token_hash]); return null; }
   if (s.kind === "admin" && !s.admin_active) return null;
   if ((s.kind === "branch" || s.kind === "user") && !s.branch_active) return null;
+  if (s.kind === "user" && s.user_employee_id && !s.emp_active) return null;
   if (s.kind === "user" && (!s.user_active || !userCanBranch({ all_branches: s.user_all_branches, branch_ids: s.user_branch_ids }, s.branch_id))) return null;
   if (now() - Number(s.last_seen) > 30000) await pool.query("UPDATE sessions SET last_seen=$1 WHERE token_hash=$2", [now(), s.token_hash]);
   s.actor = s.kind === "admin" ? "Admin: " + (s.admin_name || s.username)
-    : s.kind === "user" ? (s.user_name || s.user_username) + " (" + s.user_username + ")" : "ผู้จัดการ (รหัสสาขา) · " + s.branch_name;
+    : s.kind === "user" ? (s.user_employee_id ? s.user_name + " (พนักงาน)" : (s.user_name || s.user_username) + " (" + s.user_username + ")") : "ผู้จัดการ (รหัสสาขา) · " + s.branch_name;
   s.isAdmin = s.kind === "admin";
   s.perms = permsOf(s);
   return s;
@@ -2278,13 +2281,15 @@ route("POST", B + "/pos/qr", async ctx => {
   if (!(amount > 0)) throw bad("ยอดเงินไม่ถูกต้อง");
   const payload = posQrPayload(c, amount); if (!payload) throw bad("ยังไม่ได้ตั้งค่าบัญชีรับเงิน QR — ตั้งได้ที่ POS → ตั้งค่า");
   const svg = QRLib.svg(payload, { margin: 2 });
-  if (!ctx.body.preview) posDisplay[ctx.branch.id] = { mode: "pay", amount, svg, at: now() };
+  if (!ctx.body.preview) { const pv = posDisplay[ctx.branch.id]; posDisplay[ctx.branch.id] = { mode: "pay", amount, svg, items: pv && pv.items ? pv.items : [], discount: pv && pv.discount || 0, at: now() }; }
   return { svg, payload };
 });
 route("POST", B + "/pos/display", async ctx => {
   await needPos(ctx, false, "edit");
   const b = ctx.body || {};
-  if (b.mode === "cart") posDisplay[ctx.branch.id] = { mode: "cart", amount: r2(num(b.amount, 0)), items: (Array.isArray(b.items) ? b.items : []).slice(0, 30).map(i => ({ name: str(i.name, 120), qty: num(i.qty, 1), total: r2(num(i.total, 0)) })), at: now() };
+  // v3.9 จอลูกค้าแบบใบเสร็จ: แบบ/ขนาด + ท็อปปิ้ง + หมายเหตุ
+  if (b.mode === "cart") posDisplay[ctx.branch.id] = { mode: "cart", amount: r2(num(b.amount, 0)), discount: r2(num(b.discount, 0)), items: (Array.isArray(b.items) ? b.items : []).slice(0, 40).map(i => ({ name: str(i.name, 120), type: str(i.type, 80), qty: num(i.qty, 1), price: r2(num(i.price, 0)), total: r2(num(i.total, 0)), note: str(i.note, 200),
+    addons: (Array.isArray(i.addons) ? i.addons : []).slice(0, 20).map(a => ({ name: str(a.name, 80), qty: num(a.qty, 1), price: r2(num(a.price, 0)) })).filter(a => a.name) })), at: now() };
   else if (b.mode === "done") posDisplay[ctx.branch.id] = { mode: "done", queueNo: str(b.queueNo, 10), amount: r2(num(b.amount, 0)), change: b.change == null ? null : r2(num(b.change, 0)), at: now() };
   else posDisplay[ctx.branch.id] = { mode: "idle", at: now() };
   return { ok: true };
@@ -2835,9 +2840,60 @@ route("GET", "/api/public/info", async () => {
 });
 
 /* ---------------- branch auth ---------------- */
+// v3.9 หน้าเข้าสาขา: เลือกโปรไฟล์ผู้ใช้ของสาขา แล้วกดรหัส PIN
+route("GET", "/api/public/branches/:bid/profiles", async ctx => {
+  const br = (await pool.query("SELECT id FROM branches WHERE id=$1 AND active=TRUE", [ctx.params.bid])).rows[0];
+  if (!br) throw new HttpError(404, "ไม่พบสาขา");
+  // v3.9.1 รายชื่อพนักงานของสาขาที่เปิด "เข้าใช้ระบบ" ไว้
+  const { rows } = await pool.query(`SELECT e.id, e.name, e.nickname, e.position, e.pin_hash, (e.photo IS NOT NULL AND e.photo<>'') AS has_photo, e.photo_at
+    FROM employees e JOIN users u ON u.employee_id=e.id AND u.active=TRUE WHERE e.branch_id=$1 AND e.active=TRUE ORDER BY e.code, e.name`, [br.id]);
+  return { profiles: rows.map(e => ({ id: e.id, name: e.nickname || e.name, fullName: e.nickname ? e.name : "", position: e.position || "", hasPin: !!e.pin_hash, photo: e.has_photo ? Number(e.photo_at) || 1 : 0 })) };
+});
+route("GET", "/api/public/emp/:id/photo", async (ctx, req, res) => {
+  const r = (await pool.query("SELECT e.photo FROM employees e JOIN users u ON u.employee_id=e.id AND u.active=TRUE WHERE e.id=$1 AND e.active=TRUE", [ctx.params.id])).rows[0];
+  if (!r || !r.photo) throw new HttpError(404, "ไม่พบรูป");
+  sendDataUrl(res, r.photo); return undefined;
+});
+// ตั้ง / เปลี่ยน PIN ของตัวเอง
+route("POST", "/api/user/pin", async ctx => {
+  const s = ctx.session;
+  if (!s || s.kind !== "user") throw new HttpError(401, "กรุณาเข้าสู่ระบบ");
+  const u = (await pool.query("SELECT * FROM users WHERE id=$1", [s.user_id])).rows[0];
+  if (!u) throw new HttpError(401, "กรุณาเข้าสู่ระบบ");
+  if (u.employee_id) { // พนักงาน: PIN เดียวกับที่ใช้ลงเวลา
+    const e = (await pool.query("SELECT pin_hash FROM employees WHERE id=$1", [u.employee_id])).rows[0] || {};
+    if (e.pin_hash && !verifyPw(String(ctx.body.oldPin || ""), e.pin_hash)) throw bad("PIN เดิมไม่ถูกต้อง");
+    await pool.query("UPDATE employees SET pin_hash=$1 WHERE id=$2", [hashPw(checkPin(ctx.body.pin)), u.employee_id]);
+    await logActivity(ctx, "user_password", "เปลี่ยน PIN ของตัวเอง"); return { ok: true };
+  }
+  if (u.pin_hash && !verifyPw(String(ctx.body.oldPin || ""), u.pin_hash)) throw bad("PIN เดิมไม่ถูกต้อง");
+  const pin = checkPin(ctx.body.pin);
+  await pool.query("UPDATE users SET pin_hash=$1, must_change=FALSE WHERE id=$2", [hashPw(pin), u.id]);
+  await logActivity(ctx, "user_password", u.pin_hash ? "เปลี่ยน PIN ของตัวเอง" : "ตั้ง PIN ของตัวเอง");
+  return { ok: true };
+});
 // เข้าสาขา: ชื่อผู้ใช้ + รหัสผ่าน (สิทธิ์ตามที่ Admin กำหนด) หรือ เว้นชื่อผู้ใช้ว่าง + รหัสสาขา (ผู้จัดการสาขา สิทธิ์เต็ม)
 route("POST", "/api/branch/login", async (ctx, req) => {
-  const bid = str(ctx.body.branchId, 100), pw = String(ctx.body.password || ""), username = str(ctx.body.username, 100);
+  const bid = str(ctx.body.branchId, 100), userId = str(ctx.body.userId, 100), empId = str(ctx.body.employeeId, 100);
+  if (empId) { // v3.9.1 เลือกชื่อพนักงาน + PIN
+    const key = rateKey(req, "e:" + empId); checkRate(key);
+    const e = (await pool.query("SELECT e.*, b.name AS branch_name FROM employees e JOIN branches b ON b.id=e.branch_id AND b.active=TRUE WHERE e.id=$1 AND e.branch_id=$2 AND e.active=TRUE", [empId, bid])).rows[0];
+    const u = e && (await pool.query("SELECT * FROM users WHERE employee_id=$1 AND active=TRUE", [e.id])).rows[0];
+    if (!e || !u) throw new HttpError(403, "พนักงานคนนี้ยังไม่ได้เปิดสิทธิ์เข้าใช้ระบบ");
+    if (!e.pin_hash) throw bad("ยังไม่ได้ตั้ง PIN — แจ้งหัวหน้าให้ตั้ง PIN ในข้อมูลพนักงาน");
+    if (!verifyPw(String(ctx.body.pin || ""), e.pin_hash)) { noteFail(key); await logActivity({ req, session: { actor: e.name, kind: "user", user_id: u.id } }, "login_fail", "PIN ผิด · " + e.branch_name, bid); throw new HttpError(401, "รหัส PIN ไม่ถูกต้อง"); }
+    loginFails.delete(key);
+    const token = await createSession("user", null, bid, req, u.id);
+    await pool.query("UPDATE users SET last_login_at=$1, must_change=FALSE WHERE id=$2", [now(), u.id]);
+    await logActivity({ req, session: { actor: e.name, kind: "user", user_id: u.id, branch_id: bid } }, "login", "เข้าสู่ระบบด้วย PIN · " + e.branch_name, bid);
+    return { token, mustChange: false, user: { username: u.username, name: e.name }, branch: { id: bid, name: e.branch_name } };
+  }
+  let pw = String(ctx.body.password || ""), username = str(ctx.body.username, 100), viaPin = false;
+  if (userId) { // v3.9 เลือกโปรไฟล์ + PIN (ถ้ายังไม่มี PIN ใช้รหัสผ่านเดิม)
+    const u0 = (await pool.query("SELECT username, pin_hash FROM users WHERE id=$1", [userId])).rows[0];
+    if (!u0) throw new HttpError(401, "ไม่พบผู้ใช้");
+    username = u0.username; if (u0.pin_hash && ctx.body.pin != null) { viaPin = true; pw = String(ctx.body.pin); }
+  }
   const { rows } = await pool.query("SELECT * FROM branches WHERE id=$1 AND active=TRUE", [bid]);
   const br = rows[0];
   if (!username) {
@@ -2855,11 +2911,11 @@ route("POST", "/api/branch/login", async (ctx, req) => {
   }
   const key = rateKey(req, "u:" + username.toLowerCase()); checkRate(key);
   const u = (await pool.query("SELECT * FROM users WHERE lower(username)=lower($1)", [username])).rows[0];
-  if (!u || !u.active || !verifyPw(pw, u.pass_hash)) {
+  if (!u || !u.active || !verifyPw(pw, viaPin ? u.pin_hash : u.pass_hash)) {
     noteFail(key);
     await logActivity({ req, session: { actor: username, kind: "user", user_id: u ? u.id : null } }, "login_fail",
       (u && !u.active ? "บัญชีถูกปิดใช้งาน" : "ชื่อผู้ใช้หรือรหัสผ่านผิด") + (br ? " · " + br.name : ""), br ? bid : null);
-    throw new HttpError(401, "ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง");
+    throw new HttpError(401, viaPin ? "รหัส PIN ไม่ถูกต้อง" : userId ? "รหัสผ่านไม่ถูกต้อง" : "ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง");
   }
   loginFails.delete(key);
   if (!br) throw new HttpError(404, "ไม่พบสาขา");
@@ -2871,7 +2927,7 @@ route("POST", "/api/branch/login", async (ctx, req) => {
   const token = await createSession("user", null, bid, req, u.id);
   await pool.query("UPDATE users SET last_login_at=$1 WHERE id=$2", [now(), u.id]);
   await logActivity({ req, session: { actor, kind: "user", user_id: u.id, branch_id: bid } }, "login", "เข้าสู่ระบบสาขา " + br.name, bid);
-  return { token, mustChange: !!u.must_change, user: { username: u.username, name: u.name }, branch: { id: br.id, name: br.name, code: br.code, color: br.color } };
+  return { token, mustChange: !viaPin && !!u.must_change, needPin: !u.pin_hash, user: { username: u.username, name: u.name }, branch: { id: br.id, name: br.name, code: br.code, color: br.color } };
 });
 // ผู้ใช้เปลี่ยนรหัสผ่านของตัวเอง
 // ผู้ใช้ตั้งรูปโปรไฟล์ของตัวเอง (v2.8)
@@ -2922,7 +2978,7 @@ route("GET", B + "/info", async ctx => {
     sso: { rate: num(s.sso_rate, 5), min: num(s.sso_min, 1650), max: num(s.sso_max, 17500) }, isAdmin: !!ss.isAdmin,
     me: { kind: ss.kind, name: ss.kind === "user" ? (ss.user_name || ss.user_username) : ss.isAdmin ? (ss.admin_name || ss.username) : "ผู้จัดการสาขา",
       username: ss.user_username || ss.username || "", mustChange: !!(ss.kind === "user" && ss.user_must_change),
-      photo: ss.kind === "user" ? ((await pool.query("SELECT photo FROM users WHERE id=$1", [ss.user_id])).rows[0] || {}).photo || "" : "",
+      ...(ss.kind === "user" ? await (async () => { const r = (await pool.query("SELECT u.photo, u.pin_hash, u.employee_id, e.pin_hash AS e_pin FROM users u LEFT JOIN employees e ON e.id=u.employee_id WHERE u.id=$1", [ss.user_id])).rows[0] || {}; return { photo: r.photo || "", hasPin: !!(r.employee_id ? r.e_pin : r.pin_hash), employeeId: r.employee_id || "" }; })() : { photo: "" }),
       canPhoto: ss.kind === "user" },
     perms: ctx.perms.menus, approve: ctx.perms.approve, full: !!ctx.perms.full };
 });
@@ -3027,11 +3083,11 @@ function userOut(r) {
   let perms = {}; try { perms = JSON.parse(r.perms || "{}"); } catch (e) {}
   return { id: r.id, username: r.username, name: r.name || "", active: !!r.active, mustChange: !!r.must_change, allBranches: !!r.all_branches,
     branchIds: userBranchIds(r), perms: cleanPerms(perms), approveStock: !!r.approve_stock, approveLeave: !!r.approve_leave, approveAdvance: !!r.approve_advance,
-    note: r.note || "", createdAt: Number(r.created_at) || null, lastLoginAt: Number(r.last_login_at) || null };
+    note: r.note || "", createdAt: Number(r.created_at) || null, lastLoginAt: Number(r.last_login_at) || null, hasPin: !!r.pin_hash };
 }
 route("GET", "/api/admin/users", async ctx => {
   needAdmin(ctx);
-  const { rows } = await pool.query("SELECT * FROM users ORDER BY created_at");
+  const { rows } = await pool.query("SELECT * FROM users WHERE employee_id IS NULL ORDER BY created_at");
   return { users: rows.map(userOut), menus: MENUS.map(k => ({ key: k, label: MENU_TH[k] })) };
 });
 function userFields(b) {
@@ -3047,13 +3103,15 @@ route("POST", "/api/admin/users", async ctx => {
   needAdmin(ctx);
   const username = str(ctx.body.username, 50);
   if (!/^[A-Za-z0-9._@-]{3,50}$/.test(username)) throw bad("ชื่อผู้ใช้ใช้ได้เฉพาะ a-z 0-9 . _ - @ (3-50 ตัว)");
-  const pw = checkNewPassword(ctx.body.password);
+  if (ctx.body.pin) checkPin(ctx.body.pin);
+  const pw = !ctx.body.password && ctx.body.pin ? crypto.randomBytes(12).toString("base64url") : checkNewPassword(ctx.body.password); // v3.9 ใช้ PIN อย่างเดียวได้
   const dup = await pool.query("SELECT 1 FROM users WHERE lower(username)=lower($1)", [username]);
   if (dup.rows.length) throw bad("ชื่อผู้ใช้นี้มีอยู่แล้ว");
   const f = userFields(ctx.body);
   await pool.query(`INSERT INTO users (id,username,name,pass_hash,must_change,active,all_branches,branch_ids,perms,approve_stock,approve_leave,approve_advance,note,created_at,pass_changed_at)
     VALUES ($1,$2,$3,$4,TRUE,TRUE,$5,$6,$7,$8,$9,$10,$11,$12,$12)`,
     [uid(), username, f.name || username, hashPw(pw), f.all_branches, f.branch_ids, f.perms, f.approve_stock, f.approve_leave, f.approve_advance, f.note, now()]);
+  if (ctx.body.pin) await pool.query("UPDATE users SET pin_hash=$1, must_change=FALSE WHERE lower(username)=lower($2)", [hashPw(checkPin(ctx.body.pin)), username]);
   await logActivity(ctx, "user_add", "สร้างผู้ใช้ " + username);
   return { ok: true };
 });
@@ -3075,6 +3133,9 @@ route("PUT", "/api/admin/users/:id", async ctx => {
     notes.push("รีเซ็ตรหัส");
     if (Object.keys(b).length === 1) { await logActivity(ctx, "user_edit", "รีเซ็ตรหัสผ่านผู้ใช้ " + cur.username); return { ok: true }; }
   }
+  if (b.clearPin) { await pool.query("UPDATE users SET pin_hash=NULL WHERE id=$1", [cur.id]); notes.push("ลบ PIN"); }
+  else if (b.pin) { await pool.query("UPDATE users SET pin_hash=$1, must_change=FALSE WHERE id=$2", [hashPw(checkPin(b.pin)), cur.id]); await pool.query("DELETE FROM sessions WHERE user_id=$1", [cur.id]); notes.push("ตั้ง PIN"); }
+  if ((b.pin || b.clearPin) && !b.perms) { await logActivity(ctx, "user_edit", notes.join(", ") + " ผู้ใช้ " + cur.username); return { ok: true }; }
   const f = userFields(b);
   await pool.query("UPDATE users SET name=$1, all_branches=$2, branch_ids=$3, perms=$4, approve_stock=$5, approve_leave=$6, approve_advance=$7, note=$8 WHERE id=$9",
     [f.name || cur.username, f.all_branches, f.branch_ids, f.perms, f.approve_stock, f.approve_leave, f.approve_advance, f.note, cur.id]);
@@ -4021,7 +4082,7 @@ route("GET", B + "/summary", async ctx => {
   const due = await pool.query(`SELECT id, type, doc_no, rec_date, party, description, total, due_date, payment_channel FROM records
     WHERE branch_id=$1 AND due_date IS NOT NULL AND due_date<>'' AND settled_at IS NULL AND rec_date<=$2 ORDER BY due_date ASC LIMIT 200`, [bid, todayBkk()]);
   const stock = await pool.query("SELECT COUNT(*)::int AS n, COALESCE(SUM(qty*avg_cost),0)::float AS v, SUM(CASE WHEN qty<=min_qty AND min_qty>0 THEN 1 ELSE 0 END)::int AS low FROM stock_items WHERE branch_id=$1 AND active=TRUE", [bid]);
-  const lowItems = await pool.query("SELECT id, name, qty, min_qty, unit FROM stock_items WHERE branch_id=$1 AND active=TRUE AND min_qty>0 AND qty<=min_qty ORDER BY (qty/NULLIF(min_qty,0)) ASC LIMIT 8", [bid]);
+  const lowItems = await pool.query("SELECT id, name, qty, min_qty, unit, units, unit_prefs FROM stock_items WHERE branch_id=$1 AND active=TRUE AND min_qty>0 AND qty<=min_qty ORDER BY (qty/NULLIF(min_qty,0)) ASC LIMIT 8", [bid]);
   const emp = await pool.query("SELECT COUNT(*)::int AS c FROM employees WHERE branch_id=$1 AND active=TRUE", [bid]);
   const recent = await pool.query("SELECT * FROM records WHERE branch_id=$1 ORDER BY created_at DESC LIMIT 8", [bid]);
   Object.keys(tot).forEach(k => { tot[k] = r2(tot[k]); });
@@ -4061,7 +4122,7 @@ route("GET", B + "/summary", async ctx => {
     incomeByPayment: arr(pay.income), expenseByPayment: arr(pay.expense),
     due: due.rows.map(r => ({ id: r.id, type: r.type, docNo: r.doc_no, date: r.rec_date, party: r.party || "", description: r.description || "", total: Number(r.total), dueDate: r.due_date, paymentChannel: r.payment_channel || "" })),
     stock: { items: Number(stock.rows[0].n) || 0, value: r2(stock.rows[0].v), low: Number(stock.rows[0].low) || 0,
-      lowItems: lowItems.rows.map(r => ({ id: r.id, name: r.name, qty: Number(r.qty), minQty: Number(r.min_qty), unit: r.unit || "" })) },
+      lowItems: lowItems.rows.map(r => ({ id: r.id, name: r.name, qty: Number(r.qty), minQty: Number(r.min_qty), unit: r.unit || "", units: parseUnits(r.units), unitPrefs: parsePrefs(r.unit_prefs) })) },
     employees: Number(emp.rows[0].c) || 0, recent: recent.rows.filter(r => canSeeType(ctx, r.type)).map(r => recordOut(r)),
     accounts: can(ctx, "accounts", "view") ? (await computeAccounts(bid, from, to)).accounts : [] };
 });
@@ -4238,14 +4299,14 @@ function itemOut(r) {
     pending: Number(r.pending_count) || 0, units: parseUnits(r.units), noAlert: !!r.no_alert, unitPrefs: parsePrefs(r.unit_prefs) };
 }
 // v3.8 หน่วยที่ใช้ในแต่ละงาน: out=เบิก/ของเสีย, in=รับเข้า, count=ตรวจนับ, buy=สั่งซื้อ · lock=บังคับ (ห้ามเปลี่ยนตอนทำรายการ)
-const PREF_KEYS = ["out", "in", "count", "buy"];
+const PREF_KEYS = ["show", "out", "in", "count", "buy"];
 function parsePrefs(j) { let x = {}; try { x = JSON.parse(j || "{}") || {}; } catch (e) {} const o = {}; PREF_KEYS.forEach(k => { if (x[k]) o[k] = String(x[k]); }); if (x.lock) o.lock = true; return o; }
 function cleanPrefs(p, unit, units) {
   if (!p || typeof p !== "object") return null; const ok = new Set([unit].concat(units.map(u => u.n)).map(s => String(s || "").toLowerCase())), o = {};
   PREF_KEYS.forEach(k => { const u = str(p[k], 30); if (u && ok.has(u.toLowerCase())) o[k] = u; });
   if (p.lock && Object.keys(o).length) o.lock = true; return JSON.stringify(o);
 }
-const prefUnitOf = (it, k) => { const p = parsePrefs(it.unit_prefs); return p[k] || it.unit || ""; };
+const prefUnitOf = (it, k) => { const p = parsePrefs(it.unit_prefs); return p[k] || p.show || p.count || p.buy || p.out || p.in || it.unit || ""; };
 route("GET", B + "/stock/items", async ctx => {
   await needBranch(ctx, ["stock", "expense", "invest"], "view");
   const { rows } = await pool.query(`SELECT i.id, i.branch_id, i.sku, i.name, i.category, i.unit, i.min_qty, i.qty, i.avg_cost, i.active, i.note, i.created_at, i.updated_at, i.units, i.no_alert, i.unit_prefs, (i.photo IS NOT NULL AND i.photo<>'') AS has_photo,
@@ -4672,7 +4733,7 @@ route("GET", B + "/shopping", async ctx => {
     AND NOT EXISTS (SELECT 1 FROM shop_items s WHERE s.item_id=i.id AND s.status='open') ORDER BY category, name`, [ctx.branch.id])).rows;
   const boss = stockBoss(ctx); // พนักงานไม่เห็นราคา
   const pos = (await pool.query("SELECT * FROM purchase_orders WHERE branch_id=$1 AND (status IN ('pending','approved') OR created_at>=$2) ORDER BY created_at DESC LIMIT 40", [ctx.branch.id, now() - 7 * 86400000])).rows.map(poOut).map(p => poForViewer(p, ctx));
-  return { pos, boss: stockBoss(ctx), items: rows.map(r => shopOut(r, ctx)), suggest: low.map(i => ({ itemId: i.id, name: i.name, category: i.category || "", unit: i.unit || "", qty: Number(i.qty), minQty: Number(i.min_qty), avgCost: boss ? Number(i.avg_cost) : 0, units: parseUnits(i.units), buyUnit: prefUnitOf(i, "buy"), unitLock: !!parsePrefs(i.unit_prefs).lock })),
+  return { pos, boss: stockBoss(ctx), items: rows.map(r => shopOut(r, ctx)), suggest: low.map(i => ({ itemId: i.id, name: i.name, category: i.category || "", unit: i.unit || "", qty: Number(i.qty), minQty: Number(i.min_qty), avgCost: boss ? Number(i.avg_cost) : 0, units: parseUnits(i.units), buyUnit: prefUnitOf(i, "buy"), unitPrefs: parsePrefs(i.unit_prefs), unitLock: !!parsePrefs(i.unit_prefs).lock })),
     canApprove: !!ctx.perms.approve.stock };
 });
 route("POST", B + "/shopping", async ctx => {
@@ -4892,8 +4953,31 @@ route("GET", B + "/employees", async ctx => {
   rows.forEach(r => { r.photo = null; });
   // คนที่ไม่มีสิทธิ์เมนูพนักงาน/เงินเดือน เห็นแค่ชื่อ (ไม่เห็นค่าจ้าง เลขบัตร บัญชีธนาคาร)
   const full = can(ctx, ["employees", "payroll"], "view");
-  return { employees: rows.map(r => { const e = empOut(r); return full ? { ...e, fileCount: Number(r.file_count) || 0 } : { id: e.id, code: e.code, name: e.name, nickname: e.nickname, position: e.position, payType: e.payType, active: e.active, hasPin: e.hasPin, photoV: e.photoV }; }) };
+  const acc = full ? await empAccessMap(rows.map(r => r.id)) : {};
+  return { canAccess: can(ctx, "employees", "edit"), myPerms: ctx.perms, menus: MENUS.map(k => ({ key: k, label: MENU_TH[k] })), employees: rows.map(r => { const e = empOut(r); return full ? { ...e, fileCount: Number(r.file_count) || 0, access: acc[r.id] || { enabled: false } } : { id: e.id, code: e.code, name: e.name, nickname: e.nickname, position: e.position, payType: e.payType, active: e.active, hasPin: e.hasPin, photoV: e.photoV }; }) };
 });
+// v3.9.1 สิทธิ์เข้าใช้ระบบของพนักงาน = บัญชีผู้ใช้ที่ผูกกับพนักงาน (users.employee_id) — ตั้งในหน้าพนักงาน
+async function empAccessMap(ids) {
+  if (!ids.length) return {};
+  const { rows } = await pool.query("SELECT * FROM users WHERE employee_id = ANY($1::text[])", [pgArr(ids)]); const m = {};
+  rows.forEach(u => { let p = {}; try { p = JSON.parse(u.perms || "{}"); } catch (e) {} m[u.employee_id] = { enabled: !!u.active, perms: cleanPerms(p), approveStock: !!u.approve_stock, approveLeave: !!u.approve_leave, approveAdvance: !!u.approve_advance, lastLoginAt: Number(u.last_login_at) || null }; });
+  return m;
+}
+async function saveEmpAccess(ctx, empId, name, a) {
+  if (!a || typeof a !== "object") return "";
+  const cur = (await pool.query("SELECT * FROM users WHERE employee_id=$1", [empId])).rows[0];
+  if (!a.enabled) { if (cur && cur.active) { await pool.query("UPDATE users SET active=FALSE WHERE id=$1", [cur.id]); await pool.query("DELETE FROM sessions WHERE user_id=$1", [cur.id]); return " (ปิดสิทธิ์เข้าระบบ)"; } return ""; }
+  const mine = ctx.perms, full = !!mine.full, perms = cleanPerms(a.perms || {});
+  // ให้สิทธิ์ได้ไม่เกินสิทธิ์ของคนที่ตั้ง
+  if (!full) MENUS.forEach(k => { if (LV[perms[k]] > LV[mine.menus[k] || "none"]) perms[k] = mine.menus[k] || "none"; });
+  const ap = { s: !!a.approveStock && (full || !!mine.approve.stock), l: !!a.approveLeave && (full || !!mine.approve.leave), v: !!a.approveAdvance && (full || !!mine.approve.advance) };
+  if (!Object.values(perms).some(v => v !== "none") && !ap.s && !ap.l && !ap.v) throw bad("เปิดเข้าใช้ระบบแล้ว กรุณาให้สิทธิ์อย่างน้อย 1 เมนู");
+  const bids = JSON.stringify([ctx.branch.id]);
+  if (cur) await pool.query("UPDATE users SET name=$1, active=TRUE, all_branches=FALSE, branch_ids=$2, perms=$3, approve_stock=$4, approve_leave=$5, approve_advance=$6, must_change=FALSE WHERE id=$7", [name, bids, JSON.stringify(perms), ap.s, ap.l, ap.v, cur.id]);
+  else await pool.query(`INSERT INTO users (id,username,name,pass_hash,must_change,active,all_branches,branch_ids,perms,approve_stock,approve_leave,approve_advance,note,created_at,pass_changed_at,employee_id)
+    VALUES ($1,$2,$3,$4,FALSE,TRUE,FALSE,$5,$6,$7,$8,$9,'พนักงาน (เข้าด้วย PIN)',$10,$10,$11)`, [uid(), "emp-" + crypto.randomBytes(5).toString("hex"), name, hashPw(crypto.randomBytes(16).toString("hex")), bids, JSON.stringify(perms), ap.s, ap.l, ap.v, now(), empId]);
+  return cur && cur.active ? " (แก้สิทธิ์เข้าระบบ)" : " (เปิดสิทธิ์เข้าระบบ)";
+}
 function checkPin(pin) { pin = String(pin == null ? "" : pin).trim(); if (!/^\d{4,6}$/.test(pin)) throw bad("PIN ต้องเป็นตัวเลข 4-6 หลัก"); return pin; }
 function empFields(b) {
   const name = str(b.name, 150); if (!name) throw bad("กรุณาใส่ชื่อพนักงาน");
@@ -4912,7 +4996,8 @@ route("POST", B + "/employees", async ctx => {
     [id, ctx.branch.id, f.code, f.name, f.nickname, f.position, f.phone, f.idCard, f.bankName, f.bankAccount, f.startDate, f.payType, f.rate, f.sso, f.note, now()]);
   if (ctx.body.pin) await pool.query("UPDATE employees SET pin_hash=$1 WHERE id=$2", [hashPw(checkPin(ctx.body.pin)), id]);
   if (ctx.body.photo) await pool.query("UPDATE employees SET photo=$1, photo_at=$2 WHERE id=$3", [checkImg(ctx.body.photo, 400000), now(), id]);
-  await logActivity(ctx, "employee_add", "เพิ่มพนักงาน " + f.name, ctx.branch.id);
+  const an = await saveEmpAccess(ctx, id, f.name, ctx.body.access);
+  await logActivity(ctx, "employee_add", "เพิ่มพนักงาน " + f.name + an, ctx.branch.id);
   return { ok: true, id };
 });
 route("PUT", B + "/employees/:id", async ctx => {
@@ -4921,6 +5006,7 @@ route("PUT", B + "/employees/:id", async ctx => {
   if (!cur.rows[0]) throw new HttpError(404, "ไม่พบพนักงาน");
   if (ctx.body.active !== undefined && Object.keys(ctx.body).length === 1) {
     await pool.query("UPDATE employees SET active=$1, updated_at=$2 WHERE id=$3", [!!ctx.body.active, now(), ctx.params.id]);
+    if (!ctx.body.active) { const uu = (await pool.query("SELECT id FROM users WHERE employee_id=$1", [ctx.params.id])).rows[0]; if (uu) await pool.query("DELETE FROM sessions WHERE user_id=$1", [uu.id]); }
     await logActivity(ctx, "employee_active", (ctx.body.active ? "เปิดใช้งาน " : "ปิดใช้งาน (ลาออก) ") + cur.rows[0].name, ctx.branch.id);
     return { ok: true };
   }
@@ -4931,6 +5017,8 @@ route("PUT", B + "/employees/:id", async ctx => {
   if (ctx.body.photo !== undefined) await pool.query("UPDATE employees SET photo=$1, photo_at=$2 WHERE id=$3", [checkImg(ctx.body.photo, 400000) || null, now(), ctx.params.id]);
   if (ctx.body.clearPin) { await pool.query("UPDATE employees SET pin_hash=NULL WHERE id=$1", [ctx.params.id]); pinNote = " (ลบ PIN)"; }
   else if (ctx.body.pin) { await pool.query("UPDATE employees SET pin_hash=$1 WHERE id=$2", [hashPw(checkPin(ctx.body.pin)), ctx.params.id]); pinNote = " (ตั้ง PIN ใหม่)"; }
+  pinNote += await saveEmpAccess(ctx, ctx.params.id, f.name, ctx.body.access);
+  await pool.query("UPDATE users SET name=$1 WHERE employee_id=$2", [f.name, ctx.params.id]);
   await logActivity(ctx, "employee_edit", "แก้ไขข้อมูลพนักงาน " + f.name + pinNote, ctx.branch.id);
   return { ok: true };
 });
@@ -4939,7 +5027,7 @@ route("DELETE", B + "/employees/:id", async ctx => {
   const used = await pool.query("SELECT COUNT(*)::int AS c FROM payroll_items WHERE employee_id=$1", [ctx.params.id]);
   if (Number(used.rows[0].c) > 0) throw bad("พนักงานคนนี้มีประวัติเงินเดือนแล้ว ลบไม่ได้ — ใช้ \"ปิดใช้งาน\" แทน");
   const { rows } = await pool.query("DELETE FROM employees WHERE id=$1 AND branch_id=$2 RETURNING name", [ctx.params.id, ctx.branch.id]);
-  if (rows[0]) await logActivity(ctx, "employee_delete", "ลบพนักงาน " + rows[0].name, ctx.branch.id);
+  if (rows[0]) { const uu = (await pool.query("DELETE FROM users WHERE employee_id=$1 RETURNING id", [ctx.params.id])).rows[0]; if (uu) await pool.query("DELETE FROM sessions WHERE user_id=$1", [uu.id]); await logActivity(ctx, "employee_delete", "ลบพนักงาน " + rows[0].name, ctx.branch.id); }
   return { ok: true };
 });
 
