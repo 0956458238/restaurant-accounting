@@ -464,7 +464,7 @@ function branchNav() {
     { key: "dashboard", label: "ภาพรวม", icon: "dashboard" },
     { key: "approvals", label: "รออนุมัติ", icon: "approve", show: anyApprover(), badge: S.pending && S.pending.total },
     { sec: "บัญชี" }, { key: "income", label: "รายรับ", icon: "income" }, { key: "expense", label: "รายจ่าย", icon: "expense" },
-    { key: "invest", label: "สินทรัพย์ / งบลงทุน", icon: "invest" }, { key: "ledger", label: "สมุดบัญชี / รายงาน", icon: "ledger" },
+    { key: "invest", label: "สินทรัพย์ / งบลงทุน", icon: "invest" }, { key: "partners", label: "คู่ค้า (ผู้ซื้อ / ผู้ขาย)", icon: "users", show: canView(["income", "expense", "invest"]) }, { key: "ledger", label: "สมุดบัญชี / รายงาน", icon: "ledger" },
     { key: "accounts", label: "เงินในบัญชี / ยอดคงเหลือ", icon: "wallet" }, { key: "statements", label: "งบการเงิน (P&L / BS)", icon: "report" },
     { sec: "POS ขายหน้าร้าน", show: posOn() }, { key: "pos", label: "ขายหน้าร้าน", icon: "cash", show: posOn() && canView("pos") }, { key: "posorders", label: "ออเดอร์ / คิว", icon: "list", show: posOn() && canView("pos") }, { key: "posonline", label: "สั่งออนไลน์ / กลุ่ม", icon: "link", show: posOn() && canView("pos") },
     { key: "posmenu", label: "เมนู & ตั้งค่า POS", icon: "settings", show: posOn() && canView("pos_admin") }, { key: "posreport", label: "รายงานขาย POS", icon: "report", show: posOn() && canView("pos_admin") },
@@ -490,7 +490,7 @@ BRANCH_PAGES.start = { title: () => "เลือกงาน", nav: "start", as
 const posOn = () => !!(S.binfo && S.binfo.posEnabled);
 const POS_PAGE_PERM = { pos: "pos", posorders: "pos", posonline: "pos", posmenu: "pos_admin", posreport: "pos_admin" };
 const priceOk = () => !!(S.binfo && (S.binfo.full || approver("stock") || canView("expense")));
-const pageAllowed = p => p === "price" + "s" ? priceOk() : p === "password" || (p === "start" && S.binfo && !S.binfo.full) || (p === "approvals" ? anyApprover() : POS_PAGE_PERM[p] ? posOn() && canView(POS_PAGE_PERM[p]) : canView(p));
+const pageAllowed = p => p === "partners" ? canView(["income", "expense", "invest"]) : p === "price" + "s" ? priceOk() : p === "password" || (p === "start" && S.binfo && !S.binfo.full) || (p === "approvals" ? anyApprover() : POS_PAGE_PERM[p] ? posOn() && canView(POS_PAGE_PERM[p]) : canView(p));
 async function refreshPending() { try { S.pending = anyApprover() || canView("cards") ? await bapi("GET", "/approvals/count") : null; } catch (e) { S.pending = null; } }
 async function renderBranch(bid, page, rest) {
   if (!tokenFor(bid)) { S.info = S.info || await api("GET", "/api/public/info").catch(() => null); go("#/"); const b = S.info && S.info.branches.find(x => x.id === bid); if (b) setTimeout(() => branchLogin(b), 60); return; }
@@ -766,6 +766,7 @@ function openStockPicker(line) {
 // prefill = { form, replacePlanId } ใช้ตอน "แก้ไขแผนผ่อน": เปิดฟอร์มเดิม บันทึกแล้วแทนที่แผนเดิม
 async function openDoc(type, id, onSaved, prefill) {
   const T = TYPE[type];
+  await loadPartners();
   let d;
   if (id) { try { d = (await bapi("GET", "/records/" + id)).record; } catch (e) { return toast(e.message, "bad"); } }
   else d = { type, date: today(), party: "", description: "", paymentChannel: listNames("payment_channel")[0] || "", dueDate: "", items: [{ name: "", category: listNames(T.cat)[0] || "", qty: 1, unit: "", price: "" }], discountType: "baht", discountValue: 0, vatMode: "none", note: "", files: [] };
@@ -804,7 +805,7 @@ async function openDoc(type, id, onSaved, prefill) {
     ${d.source === "payroll" ? `<div class="info-box" style="margin-bottom:14px">เอกสารนี้สร้างอัตโนมัติจากระบบเงินเดือน — แก้ไขหรือยกเลิกได้ที่เมนู “เงินเดือน & สลิป”</div>` : d.source === "advance" ? `<div class="info-box" style="margin-bottom:14px">เอกสารนี้สร้างอัตโนมัติจากการอนุมัติเบิกเงินล่วงหน้า — ยกเลิกได้ที่เมนู “เบิกเงินล่วงหน้า”</div>` : d.source === "installment" ? `<div class="info-box" style="margin-bottom:14px">งวดผ่อนบัตรเครดิต งวดที่ ${d.planSeq}/${d.planCount} — ชำระบิลหรือยกเลิกแผนผ่อนได้ที่เมนู “บัตรเครดิต & ผ่อนชำระ”</div>` : d.source === "card_fee" ? `<div class="info-box" style="margin-bottom:14px">ดอกเบี้ย/ค่าธรรมเนียมที่บันทึกพร้อมการชำระบิลบัตร — ยกเลิกได้ที่เมนู “บัตรเครดิต & ผ่อนชำระ”</div>` : ro ? `<div class="info-box" style="margin-bottom:14px">คุณมีสิทธิ์ดูอย่างเดียว</div>` : ""}
     <div class="grid g2">
       <label class="field"><span>วันที่เอกสาร <em>*</em></span><input type="date" class="input" name="date" value="${esc(d.date)}" ${ro ? "readonly" : ""}></label>
-      <label class="field"><span>${T.party}</span><input class="input" name="party" value="${esc(d.party)}" list="vendor-dl" placeholder="${type === "income" ? "เช่น ลูกค้าหน้าร้าน, Grab" : "เช่น แม็คโคร"}" ${ro ? "readonly" : ""}></label>
+      <label class="field"><span>${T.party}${ro ? "" : ` <button type="button" class="linkish small" style="color:var(--primary)" data-addpartner>+ เพิ่มคู่ค้า</button>`}</span><input class="input" name="party" value="${esc(d.party)}" list="vendor-dl" placeholder="${type === "income" ? "เช่น ลูกค้าหน้าร้าน, Grab" : "เช่น แม็คโคร"}" ${ro ? "readonly" : ""}></label>
     </div>
     <div class="grid g3" style="margin-top:14px">
       <div class="field"><span class="small" style="display:block;margin-bottom:5px;color:var(--text-2);font-weight:500">สถานะการ${W.settle}</span><div class="seg" data-paid style="width:100%"><button type="button" data-v="paid" style="flex:1">${icon("check", "").replace("<svg", '<svg style="width:14px;height:14px;vertical-align:-2px"')} ${W.paid}</button><button type="button" data-v="unpaid" style="flex:1">${W.unpaid}</button></div><div class="cred-stat hidden" data-credstat></div></div>
@@ -827,7 +828,7 @@ async function openDoc(type, id, onSaved, prefill) {
     <div class="tbl-wrap"><table class="doc-lines"><thead><tr><th>#</th><th>รายละเอียด</th><th style="width:190px">หมวด</th><th class="num">จำนวน</th><th>หน่วย</th><th class="num">ราคา/หน่วย</th><th class="num">จำนวนเงิน</th><th></th></tr></thead><tbody data-lines>${d.items.map(lineRow).join("")}</tbody></table></div>
     ${ro ? "" : `<button class="btn sm" style="margin-top:10px" data-addline>${icon("plus")} เพิ่มรายการ</button>`}${!ro && type !== "income" && canView("stock") ? ` <button class="btn sm" style="margin-top:10px" data-pullshop>📦 ดึงรายการที่ซื้อ (รอลงบัญชี)</button>` : ""}
     ${d.items.some(i => i.shopId) ? `<div class="small muted" style="margin-top:6px">📦 มีรายการจากใบขอซื้อ ${d.items.filter(i => i.shopId).length} รายการ — รูปที่แนบไว้ตอนขอซื้อ/ตอนซื้อจะถูกแนบในเอกสารนี้อัตโนมัติเมื่อบันทึก</div>` : ""}
-    <datalist id="units-dl">${listNames("unit").map(n => opt(n)).join("")}</datalist><datalist id="vendor-dl">${listNames("vendor").map(n => opt(n)).join("")}</datalist>
+    <datalist id="units-dl">${listNames("unit").map(n => opt(n)).join("")}</datalist><datalist id="vendor-dl">${[...new Set(partnerNames(type).concat(type === "income" ? [] : listNames("vendor")))].map(n => opt(n)).join("")}</datalist>
     <div class="doc-sum"><div class="stack">
       <label class="field"><span>หมายเหตุ</span><textarea class="input" name="note" rows="2" ${ro ? "readonly" : ""}>${esc(d.note)}</textarea></label>
       <div><div class="section-t">ไฟล์แนบ (ใบเสร็จ / สลิป / รูปภาพ / PDF)</div><div class="files" data-files></div><input type="file" accept="image/*,application/pdf" multiple hidden data-fileinput></div>
@@ -957,6 +958,8 @@ async function openDoc(type, id, onSaved, prefill) {
   const acat = $("[data-addcat]", el); if (acat) acat.onclick = async () => { const n = await quickAddList(T.cat); if (n) { cats = listNames(T.cat); d.items[d.items.length - 1].category = n; redrawLines(); } };
   $("[name=vatMode]", el).onchange = e => { d.vatMode = e.target.value; recalc(); };
   $$("[data-dtype] button", el).forEach(b => { b.onclick = () => { if (ro) return; d.discountType = b.dataset.v; $$("[data-dtype] button", el).forEach(x => x.classList.toggle("on", x === b)); recalc(); }; });
+  const ap = $("[data-addpartner]", el); if (ap) ap.onclick = () => { const pi = $("[name=party]", el);
+    partnerModal(null, name => { if (!name) return; pi.value = name; d.party = name; const dl = $("#vendor-dl", el); if (dl) dl.innerHTML = [...new Set(partnerNames(type).concat(type === "income" ? [] : listNames("vendor")))].map(n => opt(n)).join(""); }, { name: pi.value.trim(), kind: type === "income" ? "buyer" : "seller" }); };
   const pl = $("[data-pullshop]", el); if (pl) pl.onclick = async () => { let xs; try { xs = await pickUnrecorded(d.items.map(i => i.shopId).filter(Boolean)); } catch (e) { return toast(e.message, "bad"); } if (!xs) return;
     const defCat = cats.find(c => /วัตถุดิบ|อาหาร|ต้นทุน/.test(c)) || cats[0] || "";
     if (d.items.length === 1 && !d.items[0].name && !num(d.items[0].price)) d.items = [];
@@ -1042,6 +1045,45 @@ function packModal(init, it, name) {
       done = true; res(out); oc(); };
   });
 }
+/* ===== v3.8 คู่ค้า (ผู้ซื้อ / ผู้ขาย) ===== */
+const PK = { buyer: ["ผู้ซื้อ (ลูกค้า)", "blue"], seller: ["ผู้ขาย (ซัพพลายเออร์)", "warn"], both: ["ผู้ซื้อ + ผู้ขาย", "violet"] };
+// รายชื่อคู่ค้าสำหรับช่อง "คู่ค้า" ในเอกสาร: รายรับ → ผู้ซื้อ · รายจ่าย/ลงทุน → ผู้ขาย
+const partnerNames = type => (S.partners || []).filter(p => p.active && (p.kind === "both" || p.kind === (type === "income" ? "buyer" : "seller"))).map(p => p.name);
+async function loadPartners(force) { if (!S.partners || force || S.partnersBid !== S.bid) { try { S.partners = (await bapi("GET", "/partners")).partners; S.partnersBid = S.bid; } catch (e) { S.partners = []; } } return S.partners; }
+function partnerModal(p, after, preset) {
+  const isNew = !p; p = p || { kind: (preset && preset.kind) || "seller", name: (preset && preset.name) || "", contact: "", phone: "", taxId: "", address: "", note: "" };
+  const m = openModal({ title: isNew ? "เพิ่มคู่ค้า" : "แก้ไขคู่ค้า", body: `<div class="field"><span style="display:block;font-size:13px;color:var(--text-2);margin-bottom:6px;font-weight:500">ประเภท <em>*</em></span>
+      <div class="pk-kinds">${Object.entries(PK).map(([k, [l]]) => `<label class="pk-kind"><input type="radio" name="kind" value="${k}" ${p.kind === k ? "checked" : ""}><span>${k === "buyer" ? "🧾" : k === "seller" ? "🚚" : "🔁"} ${l}</span></label>`).join("")}</div></div>
+    <div class="grid g2" style="margin-top:12px"><label class="field"><span>ชื่อคู่ค้า / ร้าน / บริษัท <em>*</em></span><input class="input" name="name" value="${esc(p.name)}" placeholder="เช่น ร้านเจ๊หมู ตลาดเมืองใหม่"></label>
+      <label class="field"><span>ผู้ติดต่อ</span><input class="input" name="contact" value="${esc(p.contact)}"></label>
+      <label class="field"><span>เบอร์โทร</span><input class="input" name="phone" inputmode="tel" value="${esc(p.phone)}"></label>
+      <label class="field"><span>เลขผู้เสียภาษี (13 หลัก)</span><input class="input" name="taxId" inputmode="numeric" value="${esc(p.taxId)}"></label></div>
+    <label class="field" style="margin-top:10px"><span>ที่อยู่</span><textarea class="input" name="address" rows="2">${esc(p.address)}</textarea></label>
+    <label class="field" style="margin-top:10px"><span>หมายเหตุ</span><input class="input" name="note" value="${esc(p.note)}" placeholder="เช่น ส่งของทุกเช้า · เครดิต 30 วัน"></label>
+    ${!isNew ? `<label class="check" style="margin-top:10px"><input type="checkbox" name="renameDocs" checked> ถ้าเปลี่ยนชื่อ ให้เปลี่ยนชื่อในเอกสารเดิมด้วย</label>` : ""}`,
+    foot: `${isNew ? "" : `<div class="left"><button class="btn danger" data-pdel>${icon("trash")}</button></div>`}<button class="btn" data-close>ยกเลิก</button><button class="btn primary" data-psave>${icon("check")} บันทึก</button>` });
+  const sv = $("[data-psave]", m.el); sv.onclick = () => withBtn(sv, async () => { const f = formData(m.el); const k = $("[name=kind]:checked", m.el); f.kind = k ? k.value : "";
+    const r = isNew ? await bapi("POST", "/partners", f) : await bapi("PUT", "/partners/" + p.id, f); await loadPartners(true); toast("บันทึกคู่ค้าแล้ว"); m.close(); after && after(f.name, r); }).catch(() => {});
+  const dl = $("[data-pdel]", m.el); if (dl) dl.onclick = async () => { if (!await confirmBox(`ลบคู่ค้า "${p.name}"? (เอกสารเดิมยังอยู่ ไม่ถูกลบ)`, { danger: true, okText: "ลบ" })) return; try { await bapi("DELETE", "/partners/" + p.id); await loadPartners(true); toast("ลบแล้ว"); m.close(); after && after(); } catch (e) { toast(e.message, "bad"); } };
+}
+BRANCH_PAGES.partners = { title: () => "คู่ค้า", state: { kind: "", q: "" }, async render(c) {
+  const st = this.state, self = this, ed = canEdit(["income", "expense", "invest"]);
+  c.innerHTML = `<div class="page-head"><div class="grow"><h2>คู่ค้า</h2><div class="muted small">ผู้ซื้อ (ลูกค้าที่ซื้อจากร้าน) และผู้ขาย (ซัพพลายเออร์ที่ร้านซื้อของ) — ใช้เลือกในช่อง “คู่ค้า” ของรายรับ/รายจ่าย</div></div>${ed ? `<button class="btn primary" data-new>${icon("plus")} เพิ่มคู่ค้า</button>` : ""}</div>
+    <div class="row wrap" style="gap:8px;margin-bottom:12px"><div class="seg">${[["", "ทั้งหมด"], ["buyer", "ผู้ซื้อ"], ["seller", "ผู้ขาย"]].map(([k, l]) => `<button data-pk="${k}" class="${st.kind === k ? "on" : ""}">${l}</button>`).join("")}</div>
+      <input class="input" data-pq placeholder="ค้นหาชื่อ / เบอร์ / เลขภาษี" value="${esc(st.q)}" style="max-width:260px"></div><div data-pb><div class="boot" style="height:140px"><div class="spinner"></div></div></div>`;
+  const ps = await loadPartners(true);
+  const draw = () => { const q = st.q.trim().toLowerCase();
+    const list = ps.filter(p => (!st.kind || p.kind === st.kind || p.kind === "both") && (!q || [p.name, p.phone, p.taxId, p.contact].join(" ").toLowerCase().includes(q)));
+    $("[data-pb]", c).innerHTML = list.length ? `<div class="card"><div class="tbl-wrap"><table class="tbl pt-tbl"><thead><tr><th>คู่ค้า</th><th>ประเภท</th><th>ติดต่อ</th><th class="num">ร้านซื้อจาก (รายจ่าย)</th><th class="num">ขายให้ (รายรับ)</th><th>ล่าสุด</th></tr></thead><tbody>
+      ${list.map(p => `<tr class="click ${p.active ? "" : "muted"}" data-pid="${p.id}"><td><b>${esc(p.name)}</b>${p.taxId ? `<div class="small muted">เลขภาษี ${esc(p.taxId)}</div>` : ""}${p.note ? `<div class="small muted">${esc(p.note)}</div>` : ""}</td><td><span class="chip ${PK[p.kind][1]}">${PK[p.kind][0]}</span></td>
+        <td class="small">${esc(p.contact)}${p.phone ? `<div><a href="tel:${esc(p.phone)}">${esc(p.phone)}</a></div>` : ""}</td><td class="num">${p.expense ? fmt(p.expense) : "-"}</td><td class="num">${p.income ? fmt(p.income) : "-"}</td><td class="small">${p.lastDate ? thDate(p.lastDate, true) + ` <span class="muted">· ${p.docs} เอกสาร</span>` : "-"}</td></tr>`).join("")}</tbody></table></div></div>`
+      : `<div class="card card-b">${emptyBox(ps.length ? "ไม่พบคู่ค้าที่ค้นหา" : "ยังไม่มีคู่ค้า — กด “เพิ่มคู่ค้า” เพื่อบันทึกผู้ซื้อหรือผู้ขายประจำ", "users")}</div>`;
+    $$("[data-pid]", c).forEach(tr => { tr.onclick = e => { if (e.target.closest("a")) return; if (ed) partnerModal(ps.find(p => p.id === tr.dataset.pid), () => self.render(c)); }; }); };
+  draw();
+  $$("[data-pk]", c).forEach(b => { b.onclick = () => { st.kind = b.dataset.pk; self.render(c); }; });
+  const pq = $("[data-pq]", c); pq.oninput = debounce(() => { st.q = pq.value; draw(); }, 200);
+  const nw = $("[data-new]", c); if (nw) nw.onclick = () => partnerModal(null, () => self.render(c), { kind: st.kind || "seller" });
+} };
 function printDoc(d) {
   const T = TYPE[d.type], t = calcDoc({ ...d, items: d.items.map(i => ({ ...i })) });
   const html = companyHead(T.doc, `เลขที่ <b>${esc(d.docNo)}</b><br>วันที่ ${thDate(d.date)}`) +
@@ -1159,6 +1201,10 @@ const NOCAT = "ไม่ระบุหมวด";
 /* ===== หน่วยนับหลายหน่วย (v2.7) ===== */
 const unitsOf = i => [{ n: i.unit || "", f: 1 }].concat(i.units || []);
 const ufOf = (i, u) => (unitsOf(i).find(x => x.n === u) || { f: 1 }).f;
+// v3.8 หน่วยที่ตั้งไว้ต่อสินค้าสำหรับแต่ละงาน (เบิก/รับเข้า/ตรวจนับ/สั่งซื้อ) + บังคับใช้
+const PREF_OF = { out: "out", waste: "out", xfer: "out", in: "in", count: "count", buy: "buy" };
+const prefU = (it, k) => { const u = it && it.unitPrefs && it.unitPrefs[PREF_OF[k] || k]; return u && unitsOf(it).some(x => x.n === u) ? u : (it ? it.unit : ""); };
+const lockU = (it, k) => !!(it && it.unitPrefs && it.unitPrefs.lock && it.unitPrefs[PREF_OF[k] || k]);
 // แสดงการแปลงหน่วยแบบอ่านง่าย: "1 ถุง = 2 กก." หรือ "2 กก. = 1 ถุง" (ตามที่ตั้งไว้)
 const uRel = (u, base) => u.a && u.b ? `${fmtQ(u.a)} ${u.n} = ${fmtQ(u.b)} ${base}` : u.f < 1 && Math.abs(1 / u.f - Math.round(1 / u.f)) < 1e-6 ? `${Math.round(1 / u.f)} ${u.n} = 1 ${base}` : `1 ${u.n} = ${fmtQ(u.f)} ${base}`;
 const unitSel = (i, cur, attr) => (i.units || []).length ? `<select class="input sm u-sel" ${attr}>${unitsOf(i).map((x, k) => opt(x.n, k === 0 ? (x.n || "หน่วยหลัก") : `${x.n} (${uRel(x, i.unit)})`, x.n === (cur || i.unit))).join("")}</select>` : `<span class="u-txt">${esc(i.unit || "")}</span>`;
@@ -1237,11 +1283,12 @@ async function stockQuick(c, st, self) {
     if (!ed) return;
     $$("[data-qi]", body).forEach(card => {
       const id = card.dataset.qi, it = act.find(i => i.id === id);
-      card.onclick = e => { if (e.target.closest("[data-step]")) return; if (cart[id] != null) return; cart[id] = 1; drawGroups(); const inp = $(`[data-qi="${id}"] [data-qin]`, body); if (inp && mode === "in") { inp.focus(); inp.select(); } };
+      card.onclick = e => { if (e.target.closest("[data-step]")) return; if (cart[id] != null) return; cart[id] = 1; if (!cu[id]) { const pu0 = prefU(it, mode); if (pu0 !== it.unit) cu[id] = pu0; } drawGroups(); const inp = $(`[data-qi="${id}"] [data-qin]`, body); if (inp && mode === "in") { inp.focus(); inp.select(); } };
       const inp = $("[data-qin]", card); if (!inp) return;
       const refresh = () => { card.classList.toggle("over", overOf(it)); const s = $("[data-qsum]", card); if (s) s.innerHTML = lineSum(it); drawCart(); };
       const set = v => { v = Math.max(0, Math.round(v * 1000) / 1000); if (!v) { delete cart[id]; drawGroups(); return; } cart[id] = v; inp.value = v; refresh(); };
-      const qu = $("[data-qu]", card); if (qu) qu.onchange = () => { cu[id] = qu.value; const pu = $("[data-pu]", card); if (pu) pu.textContent = qu.value; const qp = $("[data-qp]", card); if (qp) qp.placeholder = fmt(r2(it.avgCost * fu(it, qu.value))); refresh(); };
+      const qu = $("[data-qu]", card); if (qu && lockU(it, mode)) { qu.disabled = true; qu.title = "บังคับใช้หน่วยนี้ (ตั้งที่แก้ไขสินค้า)"; }
+      if (qu) qu.onchange = () => { cu[id] = qu.value; const pu = $("[data-pu]", card); if (pu) pu.textContent = qu.value; const qp = $("[data-qp]", card); if (qp) qp.placeholder = fmt(r2(it.avgCost * fu(it, qu.value))); refresh(); };
       const qp = $("[data-qp]", card); if (qp) qp.oninput = () => { st.cp[id] = qp.value; refresh(); };
       $("[data-dec]", card).onclick = () => set(num(inp.value) - 1);
       $("[data-inc]", card).onclick = () => set(num(inp.value) + 1);
@@ -1313,7 +1360,7 @@ async function stockShop(c, st, self) {
   const catOf = x => x.category || NOCAT, order = listNames("stock_category");
   const sortCats = arr => [...new Set(arr.map(catOf))].sort((a, b) => { const ia = order.indexOf(a), ib = order.indexOf(b); return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib) || a.localeCompare(b, "th"); });
   const defQty = x => { if (x.qty) return x.qty; if (!boss) return ""; if (x.kind === "auto") return Math.max(1, Math.ceil(x.minQty * 2 - x.left)); return 1; }; // พนักงาน: ช่องว่างให้ใส่จำนวนเอง
-  const unitOfSel = x => st.selU[x.id] || x.unit || (itemOf(x) || {}).unit || "";
+  const unitOfSel = x => st.selU[x.id] || x.buyUnit || x.unit || (itemOf(x) || {}).unit || "";
   const estOf = x => { const it = itemOf(x); return boss && it ? r2(it.avgCost * ufOf(it, unitOfSel(x))) : 0; };
   const info = x => { const it = itemOf(x);
     if (x.kind === "auto") return `<span class="chip warn plain">ใกล้หมด</span> เหลือ ${fmtQ(x.left)} ${esc(x.unit)} · จุดสั่งซื้อ ${fmtQ(x.minQty)}`;
@@ -1374,7 +1421,8 @@ async function stockShop(c, st, self) {
     const set = v => { v = Math.max(0, Math.round(v * 1000) / 1000); if (!v) { if (!boss) { st.sel[id] = ""; inp.value = ""; upd(); return; } delete st.sel[id]; redraw(); return; } st.sel[id] = v; inp.value = v; upd(); };
     $("[data-sdec]", r).onclick = () => set(num(inp.value) - 1); $("[data-sinc]", r).onclick = () => set(num(inp.value) + 1);
     inp.oninput = () => { const v = num(inp.value); st.sel[id] = v > 0 ? v : ""; upd(); }; inp.onblur = () => { if (boss && !(num(inp.value) > 0)) set(0); };
-    const su = $("[data-su]", r); if (su) su.onchange = () => { st.selU[id] = su.value; upd(); };
+    const su = $("[data-su]", r); if (su && lockU(itemOf(findO(id)), "buy")) { su.disabled = true; su.title = "บังคับใช้หน่วยนี้ (ตั้งที่แก้ไขสินค้า)"; }
+    if (su) su.onchange = () => { st.selU[id] = su.value; upd(); };
     const sn = $("[data-snote]", r); if (sn) sn.oninput = () => { st.note[id] = sn.value; }; });
   const sa = $("[data-selall]", body); if (sa) sa.onclick = () => { open.forEach(x => { if (st.sel[x.id] == null) st.sel[x.id] = defQty(x); }); redraw(); };
   const sn = $("[data-selnone]", body); if (sn) sn.onclick = () => { st.sel = {}; redraw(); };
@@ -1814,6 +1862,8 @@ function stockItemModal(item, after) {
     <div class="units-ed" style="grid-column:1/-1"><div class="bold" style="font-size:13.5px">หน่วยอื่น (ไม่บังคับ) — เช่น ซื้อเป็นถุง / ลัง / แพ็ค</div>
       <div data-urows></div><button type="button" class="btn sm" data-uadd>${icon("plus")} เพิ่มหน่วย</button>
       <div class="field-hint" style="margin-top:6px">สต็อกนับเป็น <b>หน่วยหลัก</b> เสมอ · ตอนรับเข้า / เบิก / ตรวจนับ / ผูกรายจ่าย เลือกหน่วยไหนก็ได้ ระบบแปลงให้ และคิดต้นทุนต่อหน่วยหลักให้ถูกต้อง (เช่น 1 ถุง = 2 กก. ราคาถุงละ 62.50 → ต้นทุน 31.25 / กก.)</div></div>
+    <div class="units-ed" style="grid-column:1/-1"><div class="bold" style="font-size:13.5px">หน่วยที่ใช้ในแต่ละงาน</div><div class="muted small" style="margin:2px 0 8px">เลือกหน่วยตั้งต้นตอนทำรายการ เช่น เบิกเป็น “ถุง” แต่ตรวจนับเป็น “กก.”</div>
+      <div class="up-grid" data-prefs></div><label class="check" style="margin-top:8px"><input type="checkbox" data-plock ${item.unitPrefs && item.unitPrefs.lock ? "checked" : ""}> บังคับใช้หน่วยที่เลือก (พนักงานเปลี่ยนหน่วยไม่ได้)</label></div>
     <div style="grid-column:1/-1">${photoBox(item.photoV ? stockPhoto(item) : "", "รูปสินค้า (ช่วยให้พนักงานเบิกถูก)")}</div></div>
     ${isNew ? `<div class="section-t" style="margin-top:18px">ยอดยกมา (ไม่บังคับ)</div><div class="grid g3"><label class="field"><span>จำนวนคงเหลือตอนนี้</span><input class="input num" name="openingQty" inputmode="decimal" placeholder="0"></label>
       <label class="field"><span>ต้นทุนต่อหน่วย (บาท)</span><input class="input num" name="openingCost" inputmode="decimal" placeholder="0.00"></label><label class="field"><span>ณ วันที่</span><input type="date" class="input" name="openingDate" value="${today()}"></label></div>` : ""}`,
@@ -1824,14 +1874,22 @@ function stockItemModal(item, after) {
   const urows = (item.units || []).map(u => u.a && u.b ? { n: u.n, a: u.a, b: u.b } : { n: u.n, ...niceAB(u.f) });
   const drawU = () => { const base = $("[name=unit]", m.el).value.trim() || "หน่วยหลัก";
     $("[data-urows]", m.el).innerHTML = urows.map((u, k) => `<div class="u-row" data-k="${k}"><input class="input sm num u-a" data-ua value="${u.a === "" || u.a == null ? 1 : u.a}" inputmode="decimal"><input class="input sm" data-un value="${esc(u.n || "")}" placeholder="เช่น ถุง" autocomplete="off"><span>=</span><input class="input sm num" data-uf value="${u.b || ""}" inputmode="decimal" placeholder="2"><span class="u-base">${esc(base)}</span><button type="button" class="btn ghost sm icon" data-urm>${icon("trash")}</button></div>`).join("");
-    $$(".u-row", m.el).forEach(r => { const k = +r.dataset.k; $("[data-un]", r).oninput = e => { urows[k].n = e.target.value; }; $("[data-uf]", r).oninput = e => { urows[k].b = e.target.value; }; $("[data-ua]", r).oninput = e => { urows[k].a = e.target.value; }; $("[data-urm]", r).onclick = () => { urows.splice(k, 1); drawU(); }; }); };
+    $$(".u-row", m.el).forEach(r => { const k = +r.dataset.k; $("[data-un]", r).oninput = e => { urows[k].n = e.target.value; }; $("[data-uf]", r).oninput = e => { urows[k].b = e.target.value; }; $("[data-ua]", r).oninput = e => { urows[k].a = e.target.value; }; $("[data-urm]", r).onclick = () => { urows.splice(k, 1); drawU(); drawP(); }; }); };
+  const prefs = { ...(item.unitPrefs || {}) };
+  const PL4 = [["out", "เบิก / ของเสีย"], ["in", "รับเข้า"], ["count", "ตรวจนับ"], ["buy", "สั่งซื้อ / รายการที่จะซื้อ"]];
+  const drawP = () => { const base = $("[name=unit]", m.el).value.trim(), names = [base].concat(urows.map(u => String(u.n || "").trim())).filter(Boolean);
+    $("[data-prefs]", m.el).innerHTML = PL4.map(([k, l]) => `<label class="field"><span>${l}</span><select class="input" data-pk4="${k}">${names.map(n => opt(n, n + (n === base ? " (หน่วยหลัก)" : ""), n === (prefs[k] || base))).join("")}</select></label>`).join("");
+    $$("[data-pk4]", m.el).forEach(x => { x.onchange = () => { prefs[x.dataset.pk4] = x.value; }; }); };
+  $("[data-urows]", m.el).addEventListener("change", drawP); $("[data-urows]", m.el).addEventListener("focusout", drawP);
+  $("[name=unit]", m.el).addEventListener("change", drawP);
   $("[data-uadd]", m.el).onclick = () => { urows.push({ n: "", a: 1, b: "" }); drawU(); const ins = $$("[data-un]", m.el); if (ins.length) ins[ins.length - 1].focus(); };
   $("[name=unit]", m.el).addEventListener("input", () => $$(".u-base", m.el).forEach(x => { x.textContent = $("[name=unit]", m.el).value.trim() || "หน่วยหลัก"; }));
-  drawU();
+  drawU(); drawP();
   const sv = $("[data-save]", m.el);
   sv.onclick = () => withBtn(sv, async () => { const f = formData(m.el); const pv = getPhoto(); if (pv !== undefined) f.photo = pv;
     f.units = urows.filter(u => String(u.n || "").trim() || String(u.b || "").trim()).map(u => { const a = num(u.a) || 1, b = num(u.b); if (!(a > 0) || !(b > 0)) throw new Error(`หน่วย "${u.n}" ต้องใส่ตัวเลขทั้ง 2 ฝั่งมากกว่า 0`); return { n: String(u.n || "").trim(), a, b, f: b / a }; });
     f.minQty = num(f.minQty); f.openingQty = num(f.openingQty); f.openingCost = num(f.openingCost);
+    { const base = String(f.unit || "").trim(), up = { lock: $("[data-plock]", m.el).checked }; $$("[data-pk4]", m.el).forEach(x => { if (x.value && x.value !== base) up[x.dataset.pk4] = x.value; else if (x.value === base && up.lock) up[x.dataset.pk4] = base; }); f.unitPrefs = up; delete f.plock; }
     const na = $("[data-noalert]", m.el); delete f.noalert; if (na && na.checked !== !!item.noAlert) await bapi("PUT", "/stock/items/" + item.id + "/alert", { off: na.checked });
     if (f.category && !listNames("stock_category").includes(f.category)) { await bapi("POST", "/lists", { kind: "stock_category", name: f.category }); S.lists = (await bapi("GET", "/lists")).lists; }
     const r = isNew ? await bapi("POST", "/stock/items", f) : await bapi("PUT", "/stock/items/" + item.id, f);
@@ -1863,7 +1921,7 @@ async function stockBatchModal(kind, preId, after) {
   let items; try { items = (await loadStockItems(true)).filter(i => i.active); } catch (e) { return toast(e.message, "bad"); }
   if (!items.length) return toast("ยังไม่มีสินค้า — เพิ่มสินค้าก่อน", "bad");
   const K = BATCH[kind], sel = [], st = { cat: "", q: "" };
-  const add = id => { if (!sel.some(l => l.id === id)) { const it = items.find(i => i.id === id); sel.push({ id, qty: "", unit: it.unit, price: "" }); } };
+  const add = id => { if (!sel.some(l => l.id === id)) { const it = items.find(i => i.id === id); sel.push({ id, qty: "", unit: prefU(it, kind), price: "" }); } };
   if (preId && items.some(i => i.id === preId)) add(preId);
   const needAppr = kind !== "out" && !approver("stock");
   const m = openModal({ title: K.t, size: "xl", sticky: true, body: `
@@ -1897,7 +1955,8 @@ async function stockBatchModal(kind, preId, after) {
       if (l.pack) { [$("[data-bqty]", r), $("[data-bpr]", r)].forEach(x => { if (x) { x.readOnly = true; x.dataset.dv = ""; x.tabIndex = -1; } }); const bu0 = $("[data-bu]", r); if (bu0) { bu0.disabled = true; bu0.dataset.dv = ""; bu0.hidden = true; } const pu0 = $("[data-bpu]", r); if (pu0) pu0.textContent = "/ " + l.pack.sub; }
       const bpk = $("[data-bpk]", r); if (bpk) bpk.onclick = async () => { const x = await packModal(l.pack, it, it.name); if (!x) return;
         if (x === "remove") delete l.pack; else { l.pack = x; l.qty = String(packQty(x)); l.unit = x.sub; l.price = String(x.price); } drawSel(); };
-      const bu = $("[data-bu]", r); if (bu) bu.onchange = () => { l.unit = bu.value; const pr = $("[data-bpr]", r); if (pr) pr.placeholder = fmt(it.avgCost * ufOf(it, l.unit)); const pu = $("[data-bpu]", r); if (pu) pu.textContent = "/ " + l.unit; upd(); };
+      const bu = $("[data-bu]", r); if (bu && lockU(it, kind) && !l.pack) { bu.disabled = true; bu.title = "บังคับใช้หน่วยนี้ (ตั้งที่แก้ไขสินค้า)"; }
+      if (bu) bu.onchange = () => { l.unit = bu.value; const pr = $("[data-bpr]", r); if (pr) pr.placeholder = fmt(it.avgCost * ufOf(it, l.unit)); const pu = $("[data-bpu]", r); if (pu) pu.textContent = "/ " + l.unit; upd(); };
       const pr = $("[data-bpr]", r); if (pr) pr.oninput = e => { l.price = e.target.value; upd(); };
       $("[data-brm]", r).onclick = () => { sel.splice(k, 1); drawSel(); drawGrid(); }; });
     drawTotal();
@@ -2881,14 +2940,14 @@ const POS_L = {
     queue: "ຄິວ", paidOk: "ຮັບເງິນສຳເລັດ", newSale: "ຂາຍຕໍ່", print: "ພິມໃບບິນ", orders: "ອໍເດີ / ຄິວ", waiting: "ລໍຖ້າເຮັດ", ready: "ເຮັດແລ້ວ", allDay: "ທັງໝົດມື້ນີ້", done: "ເຮັດແລ້ວ", undo: "ຍ້ອນກັບ",
     cancel: "ຍົກເລີກ / ຄືນເງິນ", noOrders: "ຍັງບໍ່ມີອໍເດີ", channel: "ຊ່ອງທາງ", notEnough: "ຮັບເງິນບໍ່ພໍ", noQr: "ຍັງບໍ່ໄດ້ຕັ້ງ QR ຮັບເງິນ — ບອກຜູ້ຈັດການ", display: "ຈໍລູກຄ້າ", items: "ລາຍການ",
     noMenu: "ຍັງບໍ່ມີເມນູ", fast: "ແຕະ = ເພີ່ມ 1", refundDone: "ຄືນເງິນແລ້ວ", cancelled: "ຍົກເລີກແລ້ວ", refunded: "ຄືນເງິນບາງສ່ວນ" } };
-const POS_LANGS = [["th", "ไทย"], ["en", "EN"], ["my", "မြန်မာ"], ["lo", "ລາວ"]];
-const posLang = () => { if (!S.posLang) { try { S.posLang = localStorage.getItem("posLang") || "th"; } catch (e) { S.posLang = "th"; } } return POS_L[S.posLang] ? S.posLang : "th"; };
+const POS_LANGS = [["th", "ไทย"], ["en", "EN"]]; // v3.8 เอาภาษาลาว/พม่าออก
+const posLang = () => { if (!S.posLang) { try { S.posLang = localStorage.getItem("posLang") || "th"; } catch (e) { S.posLang = "th"; } } return POS_L[S.posLang] && POS_LANGS.some(l => l[0] === S.posLang) ? S.posLang : "th"; };
 const PT = k => (POS_L[posLang()] || POS_L.th)[k] || POS_L.th[k] || k;
 const posName = m => (m && m.names && m.names[posLang()]) || (m && m.name) || "";
 const posImg = m => m.imageV ? authUrl("/pos/menu/" + m.id + "/image?v=" + m.imageV) : "";
 const posLangBar = () => `<div class="pos-lang">${POS_LANGS.map(([k, l]) => `<button data-plang="${k}" class="${posLang() === k ? "on" : ""}">${l}</button>`).join("")}</div>`;
 function bindPosLang(root, redraw) { $$("[data-plang]", root).forEach(b => { b.onclick = () => { S.posLang = b.dataset.plang; try { localStorage.setItem("posLang", S.posLang); } catch (e) {} redraw(); }; }); }
-async function posBoot(force) { if (force || !S.posBoot || S.posBoot._bid !== S.bid) { S.posBoot = await bapi("GET", "/pos/boot"); S.posBoot._bid = S.bid; } return S.posBoot; }
+async function posBoot(force) { if (force || !S.posBoot || S.posBoot._bid !== S.bid) { S.posBoot = await bapi("GET", "/pos/boot"); S.posBoot._bid = S.bid; const fr = S.posBoot.config && S.posBoot.config.frame; if (fr && fr.url) { const im = new Image(); im.src = fr.url; S._frPre = im; } } return S.posBoot; }
 const posCats = boot => { const used = [...new Set(boot.menu.map(m => m.category || "อื่นๆ"))], order = boot.config.menuCats || []; return used.sort((a, b) => { const ia = order.indexOf(a), ib = order.indexOf(b); return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib) || a.localeCompare(b, "th"); }); };
 const posLineTotal = l => r2(l.price * l.qty + (l.addons || []).reduce((a, x) => a + x.price * x.qty, 0));
 function posStopTimers() { if (S.posTimer) { clearInterval(S.posTimer); S.posTimer = null; } }
@@ -2926,11 +2985,12 @@ BRANCH_PAGES.pos = { title: () => "POS ขายหน้าร้าน", nav: 
   const left = m => m.dailyLimit == null ? null : Math.max(0, m.dailyLimit - m.soldToday - S.posCart.filter(l => l.menuId === m.id).reduce((a, l) => a + l.qty, 0));
   const isOut = m => m.soldout || (m.dailyLimit != null && left(m) <= 0);
   c.innerHTML = `<div class="pos-wrap"><div class="pos-main">
-      <div class="pos-top"><div class="search grow" style="max-width:none">${icon("search")}<input class="input" data-pq placeholder="${PT("search")}" value="${esc(st.q)}"></div>${posLangBar()}</div>
+      <div class="pos-top"><div class="search grow" style="max-width:none">${icon("search")}<input class="input" data-pq placeholder="${PT("search")}" value="${esc(st.q)}"></div><button class="btn sm" data-clinks title="ลิงก์ลูกค้า">🔗 <span class="hide-m">ลิงก์ลูกค้า</span></button>${posLangBar()}</div>
       ${!boot.config.qrReady ? `<div class="info-box warn-box" style="margin-bottom:10px">${PT("noQr")}</div>` : ""}
       <div class="cat-chips pos-cats" data-pcats></div><div class="pos-grid" data-pgrid></div></div>
     <aside class="pos-cart" data-pcart></aside></div>
     <div class="pos-cartbar" data-pbar></div>`;
+  const cl0 = $("[data-clinks]", c); if (cl0) cl0.onclick = () => custLinksModal(boot);
   const drawCats = () => { const cats = posCats(boot);
     $("[data-pcats]", c).innerHTML = `<button data-pc="" class="${!st.cat ? "on" : ""}">${PT("all")}</button>` + cats.map(n => `<button data-pc="${esc(n)}" class="${st.cat === n ? "on" : ""}">${esc(n)}</button>`).join("");
     $$("[data-pc]", c).forEach(b => { b.onclick = () => { st.cat = b.dataset.pc; drawCats(); drawGrid(); }; }); };
@@ -3011,10 +3071,13 @@ function posCheckout(boot, after) {
     const p = $("[data-ppanel]", el);
     if (method === "qr") {
       if (!boot.config.qrReady) { p.innerHTML = `<div class="info-box warn-box">${PT("noQr")}</div>`; return; }
-      p.innerHTML = `<div class="pay-qr"><div class="pq-card"><div class="pq-head">THAI QR PAYMENT</div><div class="pq-box" data-pqbox><div class="muted">…</div></div><div class="pq-amt">฿${fmt(total())}</div><div class="small" style="opacity:.85">${PT("scan")}</div></div>
+      // มีเทมเพลตของร้าน → วาดเทมเพลตทันที (ไม่โชว์การ์ดแบบเก่าก่อน) แล้วค่อยใส่ QR เมื่อโหลดเสร็จ
+      const fr = boot.config.frame, spin = `<div class="pq-wait"><span class="spinner"></span></div>`;
+      p.innerHTML = `<div class="pay-qr">${fr ? `<div class="pq-framewrap">${qrFramed(qrFor === total() && S._posQr ? S._posQr : spin, fr)}<div class="pq-amt2">฿${fmt(total())}</div><div class="small muted">${PT("scan")}</div></div>`
+        : `<div class="pq-card"><div class="pq-head">THAI QR PAYMENT</div><div class="pq-box" data-pqbox><div class="muted">…</div></div><div class="pq-amt">฿${fmt(total())}</div><div class="small" style="opacity:.85">${PT("scan")}</div></div>`}
         <label class="btn sm" style="margin-top:10px">${icon("upload")} ${PT("slip")}<input type="file" accept="image/*" data-pslip hidden></label><div data-pslipv></div></div>`;
       if (qrFor !== total()) { try { const r = await bapi("POST", "/pos/qr", { amount: total() }); qrFor = total(); S._posQr = r.svg; } catch (e) { p.innerHTML = `<div class="err-box">${esc(e.message)}</div>`; return; } }
-      if (boot.config.frame) { $(".pq-card", el).outerHTML = `<div class="pq-framewrap">${qrFramed(S._posQr, boot.config.frame)}<div class="pq-amt2">฿${fmt(total())}</div><div class="small muted">${PT("scan")}</div></div>`; }
+      if (fr) { const q = $(".pq-framewrap .qf-qr", el) || $(".pq-framewrap .qf-plain", el); if (q) q.innerHTML = S._posQr; }
       else $("[data-pqbox]", el).innerHTML = S._posQr;
       $("[data-pslip]", el).onchange = async e => { const f = e.target.files[0]; if (!f) return; try { slip = await resizeToDataUrl(f, 1400, .8); $("[data-pslipv]", el).innerHTML = `<img src="${slip}" class="pay-slip">`; } catch (er) { toast(er.message, "bad"); } };
     } else if (method === "cash") {
@@ -3062,16 +3125,19 @@ function posReceipt(o, boot) {
 }
 
 /* ---------- ออเดอร์ / คิว ---------- */
-BRANCH_PAGES.posorders = { title: () => "ออเดอร์ / คิว", nav: "posorders", state: { tab: "paid", date: "" }, async render(c) {
+BRANCH_PAGES.posorders = { title: () => "ออเดอร์ / คิว", nav: "posorders", state: { tab: "paid", date: "", mode: "day", from: "", to: "" }, async render(c) {
   const st = this.state, self = this; posStopTimers();
   const boot = await posBoot();
-  st.date = st.date || today();
-  c.innerHTML = `<div class="page-head"><div class="grow"><h2>${PT("orders")}</h2></div>${posLangBar()}</div>
-    <div class="row wrap" style="margin-bottom:12px"><div class="seg" data-otab>${[["pending", "รอยืนยัน"], ["paid", PT("waiting")], ["prepared", PT("ready")], ["", PT("allDay")]].map(([k, l]) => `<button data-ot="${k}" class="${st.tab === k ? "on" : ""}">${l} <span data-on="${k}"></span></button>`).join("")}</div>
-      <input type="date" class="input" style="width:auto" data-odate value="${st.date}"><label class="check small"><input type="checkbox" data-oonl> เฉพาะสั่งออนไลน์</label><span class="muted small grow" data-oupd></span></div>
+  st.date = st.date || today(); st.to = st.to || today(); st.from = st.from || isoAdd2(st.to, -6);
+  // v3.8 ดูได้ 3 แบบ: วันเดียว / ช่วงวันที่ / ทั้งหมด
+  const rng = () => st.mode === "all" ? ["2000-01-01", today()] : st.mode === "range" ? [st.from, st.to] : [st.date, st.date];
+  c.innerHTML = `<div class="page-head"><div class="grow"><h2>${PT("orders")}</h2></div><button class="btn sm" data-clinks>🔗 ลิงก์ลูกค้า</button>${posLangBar()}</div>
+    <div class="row wrap" style="margin-bottom:12px"><div class="seg" data-otab>${[["pending", "รอยืนยัน"], ["paid", PT("waiting")], ["prepared", PT("ready")], ["", st.mode === "day" ? PT("allDay") : "ทั้งหมด"]].map(([k, l]) => `<button data-ot="${k}" class="${st.tab === k ? "on" : ""}">${l} <span data-on="${k}"></span></button>`).join("")}</div>
+      <div class="seg" data-omode>${[["day", "วันเดียว"], ["range", "ช่วงวันที่"], ["all", "ทั้งหมด"]].map(([k, l]) => `<button data-om="${k}" class="${st.mode === k ? "on" : ""}">${l}</button>`).join("")}</div>
+      ${st.mode === "day" ? `<input type="date" class="input" style="width:auto" data-odate value="${st.date}">` : st.mode === "range" ? `<input type="date" class="input" style="width:auto" data-ofrom value="${st.from}"><span class="muted">–</span><input type="date" class="input" style="width:auto" data-oto value="${st.to}">` : `<span class="small muted">ทุกวัน (ล่าสุด 2,000 ออเดอร์)</span>`}<label class="check small"><input type="checkbox" data-oonl> เฉพาะสั่งออนไลน์</label><span class="muted small grow" data-oupd></span></div>
     <div class="pos-orders" data-olist></div>`;
   const draw = async () => {
-    let o, G = {}; try { const rr = await bapi("GET", "/pos/orders?online=1&from=" + st.date + "&to=" + st.date); o = rr.orders; G = rr.groups || {}; } catch (e) { posStopTimers(); return; }
+    let o, G = {}; try { const [f0, t0] = rng(); const rr = await bapi("GET", "/pos/orders?online=1&from=" + f0 + "&to=" + t0); o = rr.orders; G = rr.groups || {}; } catch (e) { posStopTimers(); return; }
     const onl = $("[data-oonl]", c); if (onl && onl.checked) o = o.filter(x => x.source !== "pos");
     if (!document.body.contains(c) || location.hash.indexOf("/posorders") < 0) { posStopTimers(); return; }
     const cnt = k => o.filter(x => !k || x.status === k).length;
@@ -3081,7 +3147,7 @@ BRANCH_PAGES.posorders = { title: () => "ออเดอร์ / คิว", nav
     const ST = { pending: ["รอยืนยัน", "info"], paid: [PT("waiting"), "warn"], prepared: [PT("ready"), "good"], cancelled: [PT("cancelled"), "bad"], refunded: [PT("refunded"), "violet"], rejected: ["ไม่รับ (เงินไม่เข้า)", "bad"] };
     $("[data-olist]", c).innerHTML = list.length ? list.map(x => { const d = new Date(x.createdAt);
       const g = x.groupId ? G[x.groupId] : null;
-      return `<div class="po-ord ${x.status} ${x.source !== "pos" ? "online" : ""}">${x.source !== "pos" ? `<div class="pod-online">${x.source === "group" ? `🛵 สั่งออนไลน์ · ${g ? esc(gTitle(g)) + " · " + (g.fulfil === "delivery" ? "ร้านจัดส่ง" : "มารับเอง") + " · " + (g.asap ? "⚡ ด่วน" : thDate(g.date, true) + (g.time ? " " + esc(g.time) : "")) : ""}` : "📱 ลูกค้าสั่งเองที่โต๊ะ"}</div>` : ""}<div class="pod-top"><div class="pod-q">${x.source === "group" ? `<span class="pod-name">${esc(x.custName)}</span>` : esc(x.queueNo)}</div><div class="grow"><span class="chip ${(ST[x.status] || ["", ""])[1]}">${(ST[x.status] || [x.status])[0]}</span>${x.source === "self" && x.custName ? ` <span class="chip plain">${esc(x.custName)}</span>` : ""}${x.source === "group" && x.custPhone ? ` <a class="small" href="tel:${esc(x.custPhone)}">${esc(x.custPhone)}</a>` : ""}<div class="small muted">${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")} · ${esc(x.createdBy)}</div></div><div class="pod-amt">฿${fmt(x.total)}<div class="small muted">${esc(x.payChannel)}</div></div></div>
+      return `<div class="po-ord ${x.status} ${x.source !== "pos" ? "online" : ""}">${x.source !== "pos" ? `<div class="pod-online">${x.source === "group" ? `🛵 สั่งออนไลน์ · ${g ? esc(gTitle(g)) + " · " + (g.fulfil === "delivery" ? "ร้านจัดส่ง" : "มารับเอง") + " · " + (g.asap ? "⚡ ด่วน" : thDate(g.date, true) + (g.time ? " " + esc(g.time) : "")) : ""}` : "📱 ลูกค้าสั่งเองที่โต๊ะ"}</div>` : ""}<div class="pod-top"><div class="pod-q">${x.source === "group" ? `<span class="pod-name">${esc(x.custName)}</span>` : esc(x.queueNo)}</div><div class="grow"><span class="chip ${(ST[x.status] || ["", ""])[1]}">${(ST[x.status] || [x.status])[0]}</span>${x.source === "self" && x.custName ? ` <span class="chip plain">${esc(x.custName)}</span>` : ""}${x.source === "group" && x.custPhone ? ` <a class="small" href="tel:${esc(x.custPhone)}">${esc(x.custPhone)}</a>` : ""}<div class="small muted">${st.mode !== "day" || x.date !== st.date ? thDate(x.date || today(), true) + " · " : ""}${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")} · ${esc(x.createdBy)}</div></div><div class="pod-amt">฿${fmt(x.total)}<div class="small muted">${esc(x.payChannel)}</div></div></div>
         <div class="pod-items">${x.items.map(i => `<div><b>${i.qty}×</b> ${esc(posName(boot.menu.find(mm => mm.id === i.menuId) || i))}${i.type ? ` <span class="muted">(${esc(i.type)})</span>` : ""}${(i.addons || []).map(a => ` <span class="chip plain">+${esc(a.name)}×${a.qty}</span>`).join("")}${i.note ? `<div class="pod-note">📝 ${esc(i.note)}</div>` : ""}</div>`).join("")}${x.note ? `<div class="pod-note">📝 ${esc(x.note)}</div>` : ""}</div>
         ${x.refund ? `<div class="small neg">คืนเงิน ฿${fmt(x.refund)} — ${esc(x.cancelReason)}</div>` : ""}
         ${x.status === "pending" ? `<div class="info-box" style="margin:6px 0">${x.hasSlip ? `<img class="g-slip" style="float:right;margin-left:8px" data-oslip="${x.id}" src="${authUrl("/pos/orders/" + x.id + "/slip")}">ตรวจสลิปและเช็กในแอปธนาคาร` : "เช็กในแอปธนาคาร"}ว่ามีเงินเข้า <b>฿${fmt(x.total)}</b> แล้วกด “ยืนยันรับออเดอร์” — ลูกค้าจะเห็นสถานะในมือถือทันที<div style="clear:both"></div></div>` : ""}${x.status === "rejected" ? `<div class="small neg">ไม่รับออเดอร์: ${esc(x.cancelReason)}</div>` : ""}
@@ -3099,7 +3165,10 @@ BRANCH_PAGES.posorders = { title: () => "ออเดอร์ / คิว", nav
     $$("[data-orej]", c).forEach(b => { b.onclick = () => posRejectModal(o.find(x => x.id === b.dataset.orej), draw); });
   };
   $$("[data-ot]", c).forEach(b => { b.onclick = () => { st.tab = b.dataset.ot; $$("[data-ot]", c).forEach(x => x.classList.toggle("on", x === b)); draw(); }; });
-  $("[data-odate]", c).onchange = e => { st.date = e.target.value || today(); draw(); };
+  const cl1 = $("[data-clinks]", c); if (cl1) cl1.onclick = () => custLinksModal(boot);
+  const od = $("[data-odate]", c); if (od) od.onchange = e => { st.date = e.target.value || today(); draw(); };
+  const ofr = $("[data-ofrom]", c), oto = $("[data-oto]", c); if (ofr) { ofr.onchange = e => { st.from = e.target.value || st.from; draw(); }; oto.onchange = e => { st.to = e.target.value || st.to; draw(); }; }
+  $$("[data-om]", c).forEach(b => { b.onclick = () => { st.mode = b.dataset.om; self.render(c); }; });
   $("[data-oonl]", c).onchange = () => draw();
   bindPosLang(c, () => self.render(c));
   await draw();
@@ -3203,6 +3272,18 @@ async function posReviews(body) {
       <div class="rv-dist">${[5, 4, 3, 2, 1].map(k => `<div><span>${k}★</span><i><em style="width:${d.count ? d.dist[k - 1] / d.count * 100 : 0}%"></em></i><span class="muted">${d.dist[k - 1]}</span></div>`).join("")}</div></div></div>
     <div class="rv-list">${d.reviews.map(r => `<div class="card rv-item"><div class="row"><span class="rv-stars">${starTxt(r.rating)}</span><span class="grow"></span><span class="chip plain">${r.source === "group" ? "ลิงก์กลุ่ม" : "สั่งเองในร้าน"}</span></div>${r.comment ? `<div class="rv-c">${esc(r.comment)}</div>` : ""}<div class="small muted">${esc(r.name || "ไม่ระบุชื่อ")} · ${thDateTime(r.createdAt)}</div></div>`).join("")}</div>`
     : emptyBox("ยังไม่มีรีวิว — ลูกค้าจะเห็นช่องให้คะแนนหลังจบงานลิงก์กลุ่ม หรือหลังรับอาหารจากการสั่งเอง (ไม่บังคับ)", "star");
+}
+// v3.8 รวมลิงก์ให้ลูกค้าไว้ที่เดียว: จอลูกค้า (สแกนจ่าย + เรียกคิว) / สั่งเองที่โต๊ะ (ติดตามคิว) / สั่งออนไลน์
+async function custLinksModal(boot) {
+  const cfg = boot.config, disp = location.origin + location.pathname + "#/display/" + cfg.displayKey, self = pubBase() + "/order/" + cfg.orderKey, online = pubBase() + "/online/" + cfg.orderKey;
+  const L = [["d", "🖥️ จอลูกค้า — สแกนจ่ายเงิน + ดูคิว", "เปิดบนแท็บเล็ต/ทีวีที่หันให้ลูกค้า: แสดงรายการในตะกร้า · QR จ่ายเงินตามยอด (เทมเพลตของร้าน) · เลขคิวที่กำลังทำ/เสร็จแล้ว", disp, true],
+    ["s", "📱 สั่งเองที่โต๊ะ — สั่ง · สแกนจ่าย · ติดตามคิว", cfg.selfOrder ? "ลูกค้าสแกนสั่งเอง จ่ายด้วย QR แนบสลิป แล้วติดตามสถานะคิวในหน้าเดียวกัน" : "⚠️ ยังปิดอยู่ — เปิดได้ที่ สั่งออนไลน์ / กลุ่ม → ลิงก์ & ตั้งค่า", self, cfg.selfOrder],
+    ["o", "🛵 สั่งออนไลน์ / สั่งกลุ่ม", cfg.onlineOrder ? "ลูกค้าเปิดกลุ่มสั่งเอง แต่ละคนจ่ายของตัวเอง ติดตามสถานะในลิงก์กลุ่ม" : "⚠️ ยังปิดอยู่ — เปิดได้ที่ สั่งออนไลน์ / กลุ่ม → ลิงก์ & ตั้งค่า", online, cfg.onlineOrder]];
+  const m = openModal({ title: "ลิงก์สำหรับลูกค้า", size: "lg", body: L.map(([k, t, d, u, on]) => `<div class="cl-row ${on ? "" : "off"}"><div class="lb-qr" data-clq="${k}"></div><div class="grow"><div class="bold">${t}</div><div class="small muted" style="margin:2px 0 6px">${d}</div>
+      <input class="input sm" readonly value="${esc(u)}"><div class="row wrap" style="margin-top:6px;gap:6px"><button class="btn sm" data-clcp="${esc(u)}">${icon("copy")} คัดลอก / แชร์</button><a class="btn sm" href="${esc(u)}" target="_blank" rel="noopener">${icon("external")} เปิด</a></div></div></div>`).join(""),
+    foot: `<button class="btn" data-close>ปิด</button>` });
+  $$("[data-clcp]", m.el).forEach(b => { b.onclick = () => shareLink(b.dataset.clcp, "ลิงก์ร้าน"); });
+  for (const [k, , , u] of L) { try { const r = await bapi("POST", "/pos/qr-text", { text: u }); const e = $(`[data-clq="${k}"]`, m.el); if (e) e.innerHTML = r.svg; } catch (e) {} }
 }
 async function posOnlineLinks(body, boot, rr) {
   const cfg = boot.config, ed = boot.canAdmin, self = pubBase() + "/order/" + cfg.orderKey, online = pubBase() + "/online/" + cfg.orderKey;
@@ -3431,8 +3512,8 @@ function posMenuModal(m, boot, after) {
     <div style="margin-top:12px">${photoBox(m.imageV ? posImg(m) : "", "รูปเมนู", false, 700)}</div>
     <div class="section-t" style="margin-top:16px">แบบ / ขนาด (ไม่บังคับ) <span class="muted small">เช่น ธรรมดา 60 · พิเศษ 80</span></div><div data-trows></div><button type="button" class="btn sm" data-tadd>${icon("plus")} เพิ่มแบบ</button>
     <div class="section-t" style="margin-top:16px">Add-on (ไม่บังคับ) <span class="muted small">เช่น ไข่ต้ม +10</span></div><div data-arows></div><button type="button" class="btn sm" data-aadd>${icon("plus")} เพิ่ม Add-on</button>
-    <details style="margin-top:16px"><summary class="bold" style="cursor:pointer">ชื่อภาษาอื่น (ให้พนักงาน/ลูกค้าต่างชาติอ่าน)</summary><div class="grid g3" style="margin-top:8px">
-      <label class="field"><span>English</span><input class="input" name="n_en" value="${esc(m.names.en || "")}"></label><label class="field"><span>မြန်မာ</span><input class="input" name="n_my" value="${esc(m.names.my || "")}"></label><label class="field"><span>ລາວ</span><input class="input" name="n_lo" value="${esc(m.names.lo || "")}"></label></div></details>
+    <details style="margin-top:16px"><summary class="bold" style="cursor:pointer">ชื่อภาษาอังกฤษ (ให้ลูกค้าต่างชาติอ่าน)</summary><div class="grid g3" style="margin-top:8px">
+      <label class="field"><span>English</span><input class="input" name="n_en" value="${esc(m.names.en || "")}"></label><input type="hidden" name="n_my" value="${esc(m.names.my || "")}"><input type="hidden" name="n_lo" value="${esc(m.names.lo || "")}"></div></details>
     <div class="row wrap" style="margin-top:14px"><label class="check"><input type="checkbox" name="active" ${m.active ? "checked" : ""}> เปิดขาย (แสดงในหน้าขาย)</label><label class="check"><input type="checkbox" name="soldout" ${m.soldout ? "checked" : ""}> หมดชั่วคราว</label></div>`,
     foot: `${isNew ? "" : `<div class="left"><button class="btn danger" data-mdel>${icon("trash")} ลบ</button><button class="btn" data-mdup>${icon("copy")} ทำสำเนา</button></div>`}<button class="btn" data-close>ยกเลิก</button><button class="btn primary" data-msave>${icon("check")} บันทึก</button>` });
   const el = md.el, getImg = bindPhotoBox(el);
@@ -3523,7 +3604,7 @@ async function renderDisplay(key) {
     const s = d.state, q = d.queue;
     const board = `<div class="disp-board"><div class="db-col ready"><div class="db-h">${L("ready")}</div><div class="db-nums">${q.ready.map(n => `<span>${esc(n)}</span>`).join("") || `<em>—</em>`}</div></div>
       <div class="db-col wait"><div class="db-h">${L("wait")}</div><div class="db-nums">${q.waiting.map(n => `<span>${esc(n)}</span>`).join("") || `<em>—</em>`}</div></div></div>`;
-    const head = `<div class="disp-head">${d.logo ? `<img src="${esc(d.logo)}">` : ""}<b>${esc(d.shop)}</b><div class="disp-lang">${[["th", "ไทย"], ["en", "EN"], ["my", "မြန်မာ"], ["lo", "ລາວ"]].map(([k, l]) => `<button data-dl="${k}" class="${lang === k ? "on" : ""}">${l}</button>`).join("")}</div></div>`;
+    const head = `<div class="disp-head">${d.logo ? `<img src="${esc(d.logo)}">` : ""}<b>${esc(d.shop)}</b><div class="disp-lang">${[["th", "ไทย"], ["en", "EN"]].map(([k, l]) => `<button data-dl="${k}" class="${lang === k ? "on" : ""}">${l}</button>`).join("")}</div></div>`;
     let main;
     if (s.mode === "pay") main = `<div class="disp-pay"><div class="dp-t">${L("scan")}</div>${d.frame ? `<div class="dp-frame">${qrFramed(s.svg, d.frame)}</div>` : `<div class="dp-qr">${s.svg}</div>`}<div class="dp-amt">฿${fmt(s.amount)}</div></div>`;
     else if (s.mode === "cart") main = `<div class="disp-cart"><div class="dc-list">${s.items.map(i => `<div class="dc-row"><span>${i.qty}× ${esc(i.name)}</span><b>${fmt(i.total)}</b></div>`).join("")}</div><div class="dc-tot"><span>${L("total")}</span><b>฿${fmt(s.amount)}</b></div></div>`;
@@ -4029,7 +4110,7 @@ async function pricePage(c, admin) {
         <span class="grow"></span><select class="input sm" data-sort style="max-width:190px">${[["chg", "เรียง: ราคาเปลี่ยนมากสุด"], ["spend", "เรียง: ซื้อเยอะสุด (บาท)"], ["name", "เรียง: ชื่อ"]].map(([k, l]) => opt(k, l, k === st.sort)).join("")}</select></div>
       <div class="tbl-wrap"><table class="tbl pr-tbl"><thead><tr><th>วัตถุดิบ</th><th class="num">ล่าสุด</th><th class="num">เฉลี่ยช่วงนี้</th><th class="num">ต่ำสุด – สูงสุด</th><th class="num">เปลี่ยน</th><th>แนวโน้ม</th><th class="num">ซื้อ</th></tr></thead><tbody>
       ${gl.map(g => `<tr class="pr-row" data-k="${esc(g.key)}"><td><b>${esc(g.name)}</b><div class="muted small">${esc(g.category || "-")}${g.src.has("line") && !g.src.has("exp") && !g.src.has("stock") ? " · จากรายจ่าย" : ""}</div></td>
-        <td class="num"><b>${fmt(g.last.price)}</b><span class="small muted">/${esc(g.unit)}</span><div class="muted small">${thDate(g.last.date, true)}</div></td>
+        <td class="num"><b>${fmt(g.last.price)}</b><span class="small muted">/${esc(g.unit)}</span>${(() => { const ku = kgUnitOf(g); return ku ? `<div class="small" style="color:#1f6feb">≈ ${fmt(g.last.price * ku.f)}/${esc(ku.n)}</div>` : ""; })()}<div class="muted small">${thDate(g.last.date, true)}</div></td>
         <td class="num">${fmt(g.avg)}</td><td class="num small">${fmt(g.min)} – ${fmt(g.max)}</td><td class="num">${chgHtml(g.chg)}</td><td>${sparkSvg(g.avgs)}</td><td class="num small">${g.n} ครั้ง</td></tr>`).join("") || `<tr><td colspan="7">${emptyBox("ไม่พบวัตถุดิบที่ค้นหา", "search")}</td></tr>`}</tbody></table></div></div>`;
     if (!groups.length) return;
     const qi = $("[data-q]", c); qi.oninput = debounce(() => { st.q = qi.value; draw(); const n = $("[data-q]", c); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 200);
@@ -4040,14 +4121,21 @@ async function pricePage(c, admin) {
   };
   draw();
 }
-function priceDetail(g, r, mode, brs, colorOf, bName) {
+// หน่วยที่ใช้ดูราคา: หน่วยหลัก หรือหน่วยอื่นของสินค้า (เช่น ดูราคาต่อ กก. ทั้งที่สต็อกนับเป็นถุง) — ราคา/หน่วยนั้น = ราคา/หน่วยหลัก × (หน่วยหลักต่อ 1 หน่วยนั้น)
+const unitsOfG = g => { const p = g.pts.find(x => x.units && x.units.length); return [{ n: g.unit, f: 1 }].concat(p ? p.units : []); };
+const kgUnitOf = g => { if (/^(กก|กิโล|kg)/i.test(g.unit)) return null; return unitsOfG(g).find(u => /^(กก|กิโล|kg)/i.test(u.n)) || null; };
+function priceDetail(g0, r, mode, brs, colorOf, bName, unitSel0) {
+  const us = unitsOfG(g0), cu = us.find(u => u.n === unitSel0) || kgUnitOf(g0) || us[0];
+  const conv = p => ({ ...p, price: p.price * cu.f, qty: p.qty / cu.f });
+  const g = cu.f === 1 ? g0 : (() => { const pts = g0.pts.map(conv); const prices = pts.map(p => p.price); return { ...g0, unit: cu.n, pts, last: pts[pts.length - 1], avg: wavg(pts), min: Math.min(...prices), max: Math.max(...prices), avgs: g0.avgs.map(a => ({ ...a, v: a.v * cu.f })) }; })();
+  const reopen = u => { const mm = $(".modal:last-child"); if (mm) { const x = $("[data-x]", mm) || $("[data-close]", mm); if (x) x.click(); } priceDetail(g0, r, mode, brs, colorOf, bName, u); };
   const series = brs ? brs.filter(b => g.pts.some(p => p.branchId === b.id)).map(b => { const ps = g.pts.filter(p => p.branchId === b.id); const bk = {}; ps.forEach(p => { (bk[bucketOf(p.date, mode)] = bk[bucketOf(p.date, mode)] || []).push(p); });
       return { name: b.name, color: colorOf(b.id), dots: ps, avgs: Object.keys(bk).sort().map(k => ({ b: k, v: wavg(bk[k]) })) }; })
     : [{ name: g.name, color: SERIES[0], dots: g.pts, avgs: g.avgs }];
   const sup = {}; g.pts.forEach(p => { const k = p.party || (p.src === "stock" ? "รับเข้าสต็อกโดยตรง" : "ไม่ระบุร้าน"); (sup[k] = sup[k] || []).push(p); });
   const sl = Object.entries(sup).map(([k, ps]) => ({ k, real: !!ps[0].party, avg: wavg(ps), n: ps.length, last: ps[ps.length - 1] })).sort((a, b) => (b.real - a.real) || a.avg - b.avg);
   const cheapest = sl.filter(x => x.real).length > 1 ? sl.filter(x => x.real)[0].k : null;
-  const m = openModal({ title: esc(g.name) + ` <span class="muted small">· บาท/${esc(g.unit)}</span>`, size: "lg", body: `
+  const m = openModal({ title: esc(g.name) + ` <span class="muted small">· บาท/${esc(g.unit)}</span>`, size: "lg", body: `${us.length > 1 ? `<div class="row wrap" style="gap:8px;margin-bottom:10px"><span class="small muted">ดูราคาต่อ</span><div class="seg">${us.map(u => `<button data-pu4="${esc(u.n)}" class="${u.n === cu.n ? "on" : ""}">${esc(u.n)}</button>`).join("")}</div>${cu.f !== 1 ? `<span class="small muted">(${uRel(cu, g0.unit)})</span>` : ""}</div>` : ""}
     <div class="pr-stats"><div><span>ล่าสุด</span><b>${fmt(g.last.price)}</b><small>${thDate(g.last.date, true)}</small></div><div><span>เฉลี่ย</span><b>${fmt(g.avg)}</b><small>${g.n} ครั้ง</small></div>
       <div><span>ต่ำสุด</span><b>${fmt(g.min)}</b></div><div><span>สูงสุด</span><b>${fmt(g.max)}</b></div><div><span>เปลี่ยน</span><b>${chgHtml(g.chg)}</b><small>ช่วงแรก → ล่าสุด</small></div></div>
     <div data-chart style="margin-top:10px"></div>
@@ -4057,6 +4145,7 @@ function priceDetail(g, r, mode, brs, colorOf, bName) {
       ${g.pts.slice().reverse().map(p => `<tr><td>${thDate(p.date, true)}</td>${brs ? `<td>${esc(bName(p.branchId))}</td>` : ""}<td>${esc(p.party || "-")}</td><td class="num">${fmtQ(p.qty)} ${esc(g.unit)}${p.pack ? `<div class="muted small">📦 ${esc(p.pack)}</div>` : ""}</td><td class="num"><b>${fmt(p.price)}</b></td><td class="small">${esc(p.docNo || (p.src === "stock" ? "รับเข้าสต็อก" : "-"))}</td></tr>`).join("")}</tbody></table></div>`,
     foot: `<button class="btn" data-close>ปิด</button>` });
   priceChart($("[data-chart]", m.el), series, mode, g.unit, r.from, r.to);
+  $$("[data-pu4]", m.el).forEach(b => { b.onclick = () => { m.close(); priceDetail(g0, r, mode, brs, colorOf, bName, b.dataset.pu4); }; });
 }
 BRANCH_PAGES.prices = { title: () => "ราคาวัตถุดิบ", async render(c) { await pricePage(c, false); } };
 ADMIN_PAGES.prices = { title: "ราคาวัตถุดิบทุกสาขา", async render(c) { await pricePage(c, true); } };
