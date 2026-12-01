@@ -13,7 +13,7 @@ const crypto = require("crypto");
 const { Pool } = require("pg");
 
 const PORT = Number(process.env.PORT) || 3000;
-const BUILD_ID = "3.8.1";
+const BUILD_ID = "3.9.0";
 const INIT_ADMIN_USER = String(process.env.ADMIN_USER || "admin").trim();
 const INIT_ADMIN_PASS = String(process.env.ADMIN_PASS || "admin1234");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -279,6 +279,7 @@ async function initDb() {
       created_by TEXT, created_at BIGINT, approved_by TEXT, approved_at BIGINT, reason TEXT);
     CREATE INDEX IF NOT EXISTS idx_po_branch ON purchase_orders(branch_id, status);
     ALTER TABLE users ADD COLUMN IF NOT EXISTS photo TEXT;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_hash TEXT;
     ALTER TABLE stock_moves ADD COLUMN IF NOT EXISTS xfer_id TEXT, ADD COLUMN IF NOT EXISTS xfer_dir TEXT, ADD COLUMN IF NOT EXISTS xfer_branch TEXT;
     CREATE TABLE IF NOT EXISTS businesses (
       id TEXT PRIMARY KEY, name TEXT NOT NULL, address TEXT, tax_id TEXT, phone TEXT, logo TEXT, kind TEXT, sort_order BIGINT, created_at BIGINT);
@@ -2278,13 +2279,15 @@ route("POST", B + "/pos/qr", async ctx => {
   if (!(amount > 0)) throw bad("ยอดเงินไม่ถูกต้อง");
   const payload = posQrPayload(c, amount); if (!payload) throw bad("ยังไม่ได้ตั้งค่าบัญชีรับเงิน QR — ตั้งได้ที่ POS → ตั้งค่า");
   const svg = QRLib.svg(payload, { margin: 2 });
-  if (!ctx.body.preview) posDisplay[ctx.branch.id] = { mode: "pay", amount, svg, at: now() };
+  if (!ctx.body.preview) { const pv = posDisplay[ctx.branch.id]; posDisplay[ctx.branch.id] = { mode: "pay", amount, svg, items: pv && pv.items ? pv.items : [], discount: pv && pv.discount || 0, at: now() }; }
   return { svg, payload };
 });
 route("POST", B + "/pos/display", async ctx => {
   await needPos(ctx, false, "edit");
   const b = ctx.body || {};
-  if (b.mode === "cart") posDisplay[ctx.branch.id] = { mode: "cart", amount: r2(num(b.amount, 0)), items: (Array.isArray(b.items) ? b.items : []).slice(0, 30).map(i => ({ name: str(i.name, 120), qty: num(i.qty, 1), total: r2(num(i.total, 0)) })), at: now() };
+  // v3.9 จอลูกค้าแบบใบเสร็จ: แบบ/ขนาด + ท็อปปิ้ง + หมายเหตุ
+  if (b.mode === "cart") posDisplay[ctx.branch.id] = { mode: "cart", amount: r2(num(b.amount, 0)), discount: r2(num(b.discount, 0)), items: (Array.isArray(b.items) ? b.items : []).slice(0, 40).map(i => ({ name: str(i.name, 120), type: str(i.type, 80), qty: num(i.qty, 1), price: r2(num(i.price, 0)), total: r2(num(i.total, 0)), note: str(i.note, 200),
+    addons: (Array.isArray(i.addons) ? i.addons : []).slice(0, 20).map(a => ({ name: str(a.name, 80), qty: num(a.qty, 1), price: r2(num(a.price, 0)) })).filter(a => a.name) })), at: now() };
   else if (b.mode === "done") posDisplay[ctx.branch.id] = { mode: "done", queueNo: str(b.queueNo, 10), amount: r2(num(b.amount, 0)), change: b.change == null ? null : r2(num(b.change, 0)), at: now() };
   else posDisplay[ctx.branch.id] = { mode: "idle", at: now() };
   return { ok: true };
@@ -2835,9 +2838,39 @@ route("GET", "/api/public/info", async () => {
 });
 
 /* ---------------- branch auth ---------------- */
+// v3.9 หน้าเข้าสาขา: เลือกโปรไฟล์ผู้ใช้ของสาขา แล้วกดรหัส PIN
+route("GET", "/api/public/branches/:bid/profiles", async ctx => {
+  const br = (await pool.query("SELECT id FROM branches WHERE id=$1 AND active=TRUE", [ctx.params.bid])).rows[0];
+  if (!br) throw new HttpError(404, "ไม่พบสาขา");
+  const { rows } = await pool.query("SELECT id, username, name, all_branches, branch_ids, pin_hash, (photo IS NOT NULL AND photo<>'') AS has_photo FROM users WHERE active=TRUE ORDER BY name, username");
+  return { profiles: rows.filter(u => userCanBranch(u, br.id)).map(u => ({ id: u.id, name: u.name || u.username, username: u.username, hasPin: !!u.pin_hash, photo: !!u.has_photo })) };
+});
+route("GET", "/api/public/users/:id/photo", async (ctx, req, res) => {
+  const r = (await pool.query("SELECT photo FROM users WHERE id=$1 AND active=TRUE", [ctx.params.id])).rows[0];
+  if (!r || !r.photo) throw new HttpError(404, "ไม่พบรูป");
+  sendDataUrl(res, r.photo); return undefined;
+});
+// ตั้ง / เปลี่ยน PIN ของตัวเอง
+route("POST", "/api/user/pin", async ctx => {
+  const s = ctx.session;
+  if (!s || s.kind !== "user") throw new HttpError(401, "กรุณาเข้าสู่ระบบ");
+  const u = (await pool.query("SELECT * FROM users WHERE id=$1", [s.user_id])).rows[0];
+  if (!u) throw new HttpError(401, "กรุณาเข้าสู่ระบบ");
+  if (u.pin_hash && !verifyPw(String(ctx.body.oldPin || ""), u.pin_hash)) throw bad("PIN เดิมไม่ถูกต้อง");
+  const pin = checkPin(ctx.body.pin);
+  await pool.query("UPDATE users SET pin_hash=$1, must_change=FALSE WHERE id=$2", [hashPw(pin), u.id]);
+  await logActivity(ctx, "user_password", u.pin_hash ? "เปลี่ยน PIN ของตัวเอง" : "ตั้ง PIN ของตัวเอง");
+  return { ok: true };
+});
 // เข้าสาขา: ชื่อผู้ใช้ + รหัสผ่าน (สิทธิ์ตามที่ Admin กำหนด) หรือ เว้นชื่อผู้ใช้ว่าง + รหัสสาขา (ผู้จัดการสาขา สิทธิ์เต็ม)
 route("POST", "/api/branch/login", async (ctx, req) => {
-  const bid = str(ctx.body.branchId, 100), pw = String(ctx.body.password || ""), username = str(ctx.body.username, 100);
+  const bid = str(ctx.body.branchId, 100), userId = str(ctx.body.userId, 100);
+  let pw = String(ctx.body.password || ""), username = str(ctx.body.username, 100), viaPin = false;
+  if (userId) { // v3.9 เลือกโปรไฟล์ + PIN (ถ้ายังไม่มี PIN ใช้รหัสผ่านเดิม)
+    const u0 = (await pool.query("SELECT username, pin_hash FROM users WHERE id=$1", [userId])).rows[0];
+    if (!u0) throw new HttpError(401, "ไม่พบผู้ใช้");
+    username = u0.username; if (u0.pin_hash && ctx.body.pin != null) { viaPin = true; pw = String(ctx.body.pin); }
+  }
   const { rows } = await pool.query("SELECT * FROM branches WHERE id=$1 AND active=TRUE", [bid]);
   const br = rows[0];
   if (!username) {
@@ -2855,11 +2888,11 @@ route("POST", "/api/branch/login", async (ctx, req) => {
   }
   const key = rateKey(req, "u:" + username.toLowerCase()); checkRate(key);
   const u = (await pool.query("SELECT * FROM users WHERE lower(username)=lower($1)", [username])).rows[0];
-  if (!u || !u.active || !verifyPw(pw, u.pass_hash)) {
+  if (!u || !u.active || !verifyPw(pw, viaPin ? u.pin_hash : u.pass_hash)) {
     noteFail(key);
     await logActivity({ req, session: { actor: username, kind: "user", user_id: u ? u.id : null } }, "login_fail",
       (u && !u.active ? "บัญชีถูกปิดใช้งาน" : "ชื่อผู้ใช้หรือรหัสผ่านผิด") + (br ? " · " + br.name : ""), br ? bid : null);
-    throw new HttpError(401, "ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง");
+    throw new HttpError(401, viaPin ? "รหัส PIN ไม่ถูกต้อง" : userId ? "รหัสผ่านไม่ถูกต้อง" : "ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง");
   }
   loginFails.delete(key);
   if (!br) throw new HttpError(404, "ไม่พบสาขา");
@@ -2871,7 +2904,7 @@ route("POST", "/api/branch/login", async (ctx, req) => {
   const token = await createSession("user", null, bid, req, u.id);
   await pool.query("UPDATE users SET last_login_at=$1 WHERE id=$2", [now(), u.id]);
   await logActivity({ req, session: { actor, kind: "user", user_id: u.id, branch_id: bid } }, "login", "เข้าสู่ระบบสาขา " + br.name, bid);
-  return { token, mustChange: !!u.must_change, user: { username: u.username, name: u.name }, branch: { id: br.id, name: br.name, code: br.code, color: br.color } };
+  return { token, mustChange: !viaPin && !!u.must_change, needPin: !u.pin_hash, user: { username: u.username, name: u.name }, branch: { id: br.id, name: br.name, code: br.code, color: br.color } };
 });
 // ผู้ใช้เปลี่ยนรหัสผ่านของตัวเอง
 // ผู้ใช้ตั้งรูปโปรไฟล์ของตัวเอง (v2.8)
@@ -2922,7 +2955,7 @@ route("GET", B + "/info", async ctx => {
     sso: { rate: num(s.sso_rate, 5), min: num(s.sso_min, 1650), max: num(s.sso_max, 17500) }, isAdmin: !!ss.isAdmin,
     me: { kind: ss.kind, name: ss.kind === "user" ? (ss.user_name || ss.user_username) : ss.isAdmin ? (ss.admin_name || ss.username) : "ผู้จัดการสาขา",
       username: ss.user_username || ss.username || "", mustChange: !!(ss.kind === "user" && ss.user_must_change),
-      photo: ss.kind === "user" ? ((await pool.query("SELECT photo FROM users WHERE id=$1", [ss.user_id])).rows[0] || {}).photo || "" : "",
+      ...(ss.kind === "user" ? await (async () => { const r = (await pool.query("SELECT photo, pin_hash FROM users WHERE id=$1", [ss.user_id])).rows[0] || {}; return { photo: r.photo || "", hasPin: !!r.pin_hash }; })() : { photo: "" }),
       canPhoto: ss.kind === "user" },
     perms: ctx.perms.menus, approve: ctx.perms.approve, full: !!ctx.perms.full };
 });
@@ -3027,7 +3060,7 @@ function userOut(r) {
   let perms = {}; try { perms = JSON.parse(r.perms || "{}"); } catch (e) {}
   return { id: r.id, username: r.username, name: r.name || "", active: !!r.active, mustChange: !!r.must_change, allBranches: !!r.all_branches,
     branchIds: userBranchIds(r), perms: cleanPerms(perms), approveStock: !!r.approve_stock, approveLeave: !!r.approve_leave, approveAdvance: !!r.approve_advance,
-    note: r.note || "", createdAt: Number(r.created_at) || null, lastLoginAt: Number(r.last_login_at) || null };
+    note: r.note || "", createdAt: Number(r.created_at) || null, lastLoginAt: Number(r.last_login_at) || null, hasPin: !!r.pin_hash };
 }
 route("GET", "/api/admin/users", async ctx => {
   needAdmin(ctx);
@@ -3047,13 +3080,15 @@ route("POST", "/api/admin/users", async ctx => {
   needAdmin(ctx);
   const username = str(ctx.body.username, 50);
   if (!/^[A-Za-z0-9._@-]{3,50}$/.test(username)) throw bad("ชื่อผู้ใช้ใช้ได้เฉพาะ a-z 0-9 . _ - @ (3-50 ตัว)");
-  const pw = checkNewPassword(ctx.body.password);
+  if (ctx.body.pin) checkPin(ctx.body.pin);
+  const pw = !ctx.body.password && ctx.body.pin ? crypto.randomBytes(12).toString("base64url") : checkNewPassword(ctx.body.password); // v3.9 ใช้ PIN อย่างเดียวได้
   const dup = await pool.query("SELECT 1 FROM users WHERE lower(username)=lower($1)", [username]);
   if (dup.rows.length) throw bad("ชื่อผู้ใช้นี้มีอยู่แล้ว");
   const f = userFields(ctx.body);
   await pool.query(`INSERT INTO users (id,username,name,pass_hash,must_change,active,all_branches,branch_ids,perms,approve_stock,approve_leave,approve_advance,note,created_at,pass_changed_at)
     VALUES ($1,$2,$3,$4,TRUE,TRUE,$5,$6,$7,$8,$9,$10,$11,$12,$12)`,
     [uid(), username, f.name || username, hashPw(pw), f.all_branches, f.branch_ids, f.perms, f.approve_stock, f.approve_leave, f.approve_advance, f.note, now()]);
+  if (ctx.body.pin) await pool.query("UPDATE users SET pin_hash=$1, must_change=FALSE WHERE lower(username)=lower($2)", [hashPw(checkPin(ctx.body.pin)), username]);
   await logActivity(ctx, "user_add", "สร้างผู้ใช้ " + username);
   return { ok: true };
 });
@@ -3075,6 +3110,9 @@ route("PUT", "/api/admin/users/:id", async ctx => {
     notes.push("รีเซ็ตรหัส");
     if (Object.keys(b).length === 1) { await logActivity(ctx, "user_edit", "รีเซ็ตรหัสผ่านผู้ใช้ " + cur.username); return { ok: true }; }
   }
+  if (b.clearPin) { await pool.query("UPDATE users SET pin_hash=NULL WHERE id=$1", [cur.id]); notes.push("ลบ PIN"); }
+  else if (b.pin) { await pool.query("UPDATE users SET pin_hash=$1, must_change=FALSE WHERE id=$2", [hashPw(checkPin(b.pin)), cur.id]); await pool.query("DELETE FROM sessions WHERE user_id=$1", [cur.id]); notes.push("ตั้ง PIN"); }
+  if ((b.pin || b.clearPin) && !b.perms) { await logActivity(ctx, "user_edit", notes.join(", ") + " ผู้ใช้ " + cur.username); return { ok: true }; }
   const f = userFields(b);
   await pool.query("UPDATE users SET name=$1, all_branches=$2, branch_ids=$3, perms=$4, approve_stock=$5, approve_leave=$6, approve_advance=$7, note=$8 WHERE id=$9",
     [f.name || cur.username, f.all_branches, f.branch_ids, f.perms, f.approve_stock, f.approve_leave, f.approve_advance, f.note, cur.id]);
