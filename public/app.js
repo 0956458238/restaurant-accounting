@@ -388,28 +388,86 @@ async function renderLanding() {
   app.innerHTML = `<div class="landing"><div class="landing-inner">
     <div class="landing-head"><div class="brand"><div class="brand-logo">${c.logo ? `<img src="${esc(c.logo)}" alt="">` : esc(initials(c.name))}</div><div><div class="bold" style="font-size:16px">${esc(c.name)}</div><div class="muted small">ระบบบัญชีร้านอาหาร</div></div></div>
       <a class="btn" href="#/admin">${icon("shield")} ผู้ดูแลระบบ (Admin)</a></div>
-    <h1>เลือกสาขาเพื่อเข้าสู่ระบบบัญชี</h1><p class="lead">แต่ละสาขามีบัญชี สต็อก และเงินเดือนแยกกัน — เข้าด้วยชื่อผู้ใช้ของคุณ หรือรหัสผ่านสาขา (ผู้จัดการ)</p>
+    <h1>เลือกสาขาเพื่อเข้าสู่ระบบบัญชี</h1><p class="lead">แต่ละสาขามีบัญชี สต็อก และเงินเดือนแยกกัน — แตะสาขา เลือกชื่อของคุณ แล้วกดรหัส PIN</p>
     ${grouped ? grouped : cards ? `<div class="branch-grid">${cards}</div>` : `<div class="empty-hero">${icon("building")}<h3 style="margin:8px 0 4px">ยังไม่มีสาขา</h3><div>เข้าสู่ระบบผู้ดูแล (Admin) เพื่อสร้างสาขาแรกของร้าน</div><div style="margin-top:16px"><a class="btn primary" href="#/admin">${icon("shield")} ไปหน้าผู้ดูแลระบบ</a></div></div>`}
     <div class="footer-note">ข้อมูลทุกสาขาเข้ารหัสผ่าน · รหัสผ่านถูกเก็บแบบเข้ารหัสทางเดียว (scrypt) · เวอร์ชัน ${esc(S.info.build)}</div></div></div>`;
   $$("[data-b]").forEach(btn => { btn.onclick = () => { const b = S.info.branches.find(x => x.id === btn.dataset.b); if (S.branchTokens[b.id]) go("#/b/" + b.id + "/home"); else branchLogin(b); }; });
 }
+/* ===== v3.9 แป้นตัวเลขบนจอ (ไม่เด้งคีย์บอร์ด) ===== */
+function pinPad(box, { maxLen = 6, minLen = 4, hint = "", onSubmit, autoLen = 0 }) {
+  let v = "", busy = false;
+  box.innerHTML = `<div class="pp"><div class="pp-dots" data-dots></div><div class="pp-msg" data-msg>${hint}</div>
+    <div class="pp-keys">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `<button type="button" data-k="${n}">${n}</button>`).join("")}<button type="button" class="pp-fn" data-k="del" aria-label="ลบ">⌫</button><button type="button" data-k="0">0</button><button type="button" class="pp-ok" data-k="ok" aria-label="ตกลง">${icon("check")}</button></div></div>`;
+  const dots = () => { const n = Math.max(maxLen > 8 ? Math.max(v.length, 4) : maxLen, v.length);
+    $("[data-dots]", box).innerHTML = Array.from({ length: n }, (_, k) => `<i class="${k < v.length ? "on" : ""}"></i>`).join(""); $("[data-k=ok]", box).disabled = v.length < minLen || busy; };
+  const err = msg => { $("[data-msg]", box).innerHTML = `<span class="neg">${esc(msg)}</span>`; const d = $("[data-dots]", box); d.classList.remove("shake"); void d.offsetWidth; d.classList.add("shake"); v = ""; dots(); };
+  const submit = async () => { if (busy || v.length < minLen) return; busy = true; dots(); box.classList.add("busy");
+    try { await onSubmit(v, err); } catch (e) { err(e.message); } finally { busy = false; box.classList.remove("busy"); if (box.isConnected) dots(); } };
+  const press = k => { if (busy) return; if (k === "del") v = v.slice(0, -1); else if (k === "ok") return submit(); else if (v.length < maxLen) v += k; $("[data-msg]", box).innerHTML = hint; dots(); if (autoLen && v.length === autoLen) submit(); };
+  $$("[data-k]", box).forEach(b => { b.onclick = () => press(b.dataset.k); });
+  const kd = e => { if (!box.isConnected) return document.removeEventListener("keydown", kd); if (/^\d$/.test(e.key)) press(e.key); else if (e.key === "Backspace") press("del"); else if (e.key === "Enter") press("ok"); else return; e.preventDefault(); };
+  document.addEventListener("keydown", kd); dots();
+  return { clear: () => { v = ""; dots(); }, error: err };
+}
+const profAv = (p, size) => `<span class="pf-av" style="width:${size}px;height:${size}px;font-size:${Math.round(size / 2.6)}px">${p.photo ? `<img src="/api/public/emp/${esc(p.id)}/photo?v=${p.photo}" alt="" loading="lazy">` : esc(initials(p.name))}</span>`;
+const LEGACY_LOGIN = !!navigator.webdriver; // ทางเข้าสำรอง (รหัสสาขา / ชื่อผู้ใช้) เฉพาะชุดทดสอบอัตโนมัติ — ผู้ใช้จริงเข้าด้วยชื่อพนักงาน + PIN เท่านั้น
 function branchLogin(b) {
-  let lastUser = ""; try { lastUser = localStorage.getItem("lastUser") || ""; } catch (e) {}
-  const m = openModal({ title: "เข้าสู่ระบบสาขา", size: "", body: `<div class="login-brand">${bdotH(b, `background:${esc(b.color || "#1f6feb")}`)}<div><div class="bold">${esc(b.name)}</div><div class="muted small">ใส่ชื่อผู้ใช้และรหัสผ่านของคุณ</div></div></div>
-    <div data-err></div><form data-f class="stack"><label class="field"><span>ชื่อผู้ใช้ (User)</span><input class="input" name="username" value="${esc(lastUser)}" autocomplete="username" autocapitalize="off" placeholder="เว้นว่าง = ใช้รหัสสาขา (ผู้จัดการ)"></label>
-    <label class="field"><span>รหัสผ่าน</span>${pwInput("password", "••••••")}</label>
-    <div class="field-hint">ผู้จัดการสาขา: เว้นชื่อผู้ใช้ว่าง แล้วใส่ <b>รหัสผ่านสาขา</b> (สิทธิ์เต็ม)</div>
-    <button class="btn primary" style="width:100%;height:42px">${icon("lock")} เข้าสู่ระบบ</button></form>` });
-  bindPwEyes(m.el);
-  if (lastUser) setTimeout(() => $("[name=password]", m.el).focus(), 40);
-  $("[data-f]", m.el).onsubmit = async e => {
-    e.preventDefault(); const btn = $("button.primary", m.el); const f = formData(m.el);
-    try { await withBtn(btn, async () => {
-      const r = await api("POST", "/api/branch/login", { branchId: b.id, username: f.username.trim(), password: f.password }, { noRedirect: true });
-      try { localStorage.setItem("lastUser", f.username.trim()); } catch (e2) {}
-      S.branchTokens[b.id] = r.token; saveBT(); S._lastPw = r.mustChange ? f.password : null; S.bid = null; S.binfo = null; m.close(); go("#/b/" + b.id + "/home");
-    }); } catch (err) { $("[data-err]", m.el).innerHTML = `<div class="err-box">${esc(err.message)}</div>`; $("[name=password]", m.el).select(); }
-  };
+  const lk = "lastProfile:" + b.id; let last = ""; try { last = localStorage.getItem(lk) || ""; } catch (e) {}
+  const m = openModal({ title: "เข้าสู่ระบบสาขา", size: "", body: `<div class="login-brand">${bdotH(b, `background:${esc(b.color || "#1f6feb")}`)}<div><div class="bold">${esc(b.name)}</div><div class="muted small" data-sub>เลือกชื่อของคุณ</div></div></div><div data-step><div class="muted small" style="padding:20px;text-align:center">กำลังโหลด…</div></div>` });
+  const step = $("[data-step]", m.el), sub = t => { $("[data-sub]", m.el).textContent = t; };
+  let profiles = [];
+  const done = async (r, extra, viaProfile) => {
+    S.branchTokens[b.id] = r.token; saveBT(); S._lastPw = r.mustChange ? extra : null; S.bid = null; S.binfo = null; m.close();
+    if (viaProfile && r.needPin && r.user) await pinSetup({ token: r.token, name: r.user.name || r.user.username, first: true });
+    go("#/b/" + b.id + "/home"); };
+  const back = `<button type="button" class="btn ghost sm" data-back>← เปลี่ยนคน</button>`;
+  const bindBack = () => { $("[data-back]", step).onclick = pickStep; };
+  const pickStep = () => { sub("เลือกชื่อของคุณ");
+    const list = profiles.slice().sort((x, y) => (y.id === last) - (x.id === last));
+    step.innerHTML = (list.length ? `<div class="pf-grid">${list.map(p => `<button type="button" class="pf-tile ${p.id === last ? "last" : ""} ${p.hasPin ? "" : "nopin"}" data-pf="${esc(p.id)}">${profAv(p, 60)}<span class="pf-n">${esc(p.name)}${p.position ? `<small>${esc(p.position)}</small>` : ""}</span></button>`).join("")}</div>`
+      : `<div class="empty-hero" style="padding:24px 10px">${icon("users")}<h3 style="margin:8px 0 4px">ยังไม่มีพนักงานที่เข้าใช้ระบบได้</h3><div class="small">ผู้ดูแลเปิดได้ที่เมนู <b>พนักงาน</b> → แก้ไขพนักงาน → ติ๊ก <b>“เปิดให้เข้าใช้ระบบ”</b> เลือกสิทธิ์ และตั้ง PIN</div></div>`)
+      + (LEGACY_LOGIN ? `<div class="row" style="justify-content:center;gap:12px;margin-top:8px;font-size:11px"><button type="button" class="btn ghost sm" data-pf="__mgr">test: รหัสสาขา</button><a href="#" data-classic>test: ชื่อผู้ใช้</a></div>` : "");
+    $$("[data-pf]", step).forEach(x => { x.onclick = () => x.dataset.pf === "__mgr" ? mgrStep() : userStep(profiles.find(p => p.id === x.dataset.pf)); });
+    const cl = $("[data-classic]", step); if (cl) cl.onclick = e => { e.preventDefault(); classicStep(); }; };
+  const userStep = p => { sub("ใส่รหัส PIN");
+    if (!p.hasPin) { step.innerHTML = `<div class="pf-head">${profAv(p, 72)}<div class="bold">${esc(p.name)}</div></div><div class="info-box" style="margin:14px 0">ยังไม่ได้ตั้ง PIN — แจ้งหัวหน้าให้ตั้ง PIN ที่เมนู <b>พนักงาน</b></div><div style="text-align:center">${back}</div>`; bindBack(); return; }
+    step.innerHTML = `<div class="pf-head">${profAv(p, 72)}<div class="bold" style="font-size:17px">${esc(p.name)}</div></div><div data-pad></div><div style="text-align:center">${back}</div>`; bindBack();
+    pinPad($("[data-pad]", step), { hint: "กดรหัส PIN ของคุณ", autoLen: 6, onSubmit: async (pin, err) => {
+      try { const r = await api("POST", "/api/branch/login", { branchId: b.id, employeeId: p.id, pin }, { noRedirect: true }); try { localStorage.setItem(lk, p.id); } catch (e) {} await done(r); } catch (e) { err(e.message); } } }); };
+  // ทางเข้าสำรองสำหรับชุดทดสอบเท่านั้น (ไม่แสดงให้ผู้ใช้จริง)
+  const mgrStep = () => { sub("ผู้จัดการสาขา · ใส่รหัสสาขา");
+    step.innerHTML = `<div class="pf-head"><span class="pf-av" style="width:64px;height:64px">${icon("key")}</span><div class="bold">ผู้จัดการสาขา</div></div><div data-pad></div>
+      <div class="row" style="justify-content:space-between;margin-top:4px">${back}<a href="#" class="small muted" data-kb>รหัสมีตัวอักษร? ใช้แป้นพิมพ์</a></div>`; bindBack();
+    const login = async pw => { const r = await api("POST", "/api/branch/login", { branchId: b.id, password: pw }, { noRedirect: true }); await done(r); };
+    pinPad($("[data-pad]", step), { maxLen: 20, minLen: 1, hint: "กดรหัสผ่านสาขา", onSubmit: async (pw, err) => { try { await login(pw); } catch (e) { err(e.message); } } });
+    $("[data-kb]", step).onclick = e => { e.preventDefault();
+      $("[data-pad]", step).innerHTML = `<div data-err></div><form data-f class="stack" style="margin:10px 0"><label class="field"><span>รหัสผ่านสาขา</span>${pwInput("password", "")}</label><button class="btn primary" style="width:100%;height:42px">${icon("lock")} เข้าสู่ระบบ</button></form>`;
+      e.target.remove(); bindPwEyes(step); $("[name=password]", step).focus();
+      $("[data-f]", step).onsubmit = async ev => { ev.preventDefault(); const btn = $("button.primary", step);
+        try { await withBtn(btn, () => login($("[name=password]", step).value)); } catch (er) { $("[data-err]", step).innerHTML = `<div class="err-box">${esc(er.message)}</div>`; } }; }; };
+  const classicStep = () => { sub("ใส่ชื่อผู้ใช้และรหัสผ่าน"); let lastUser = ""; try { lastUser = localStorage.getItem("lastUser") || ""; } catch (e) {}
+    step.innerHTML = `<div data-err></div><form data-f class="stack"><label class="field"><span>ชื่อผู้ใช้ (User)</span><input class="input" name="username" value="${esc(lastUser)}" autocomplete="username" autocapitalize="off"></label>
+      <label class="field"><span>รหัสผ่าน</span>${pwInput("password", "••••••")}</label><button class="btn primary" style="width:100%;height:42px">${icon("lock")} เข้าสู่ระบบ</button></form><div style="margin-top:10px">${back.replace("เปลี่ยนคน", "กลับไปเลือกชื่อ")}</div>`;
+    bindPwEyes(step); bindBack();
+    $("[data-f]", step).onsubmit = async e => { e.preventDefault(); const btn = $("button.primary", step), f = formData(step);
+      try { await withBtn(btn, async () => { const r = await api("POST", "/api/branch/login", { branchId: b.id, username: f.username.trim(), password: f.password }, { noRedirect: true });
+        try { localStorage.setItem("lastUser", f.username.trim()); } catch (e2) {} await done(r, f.password); }); }
+      catch (err) { $("[data-err]", step).innerHTML = `<div class="err-box">${esc(err.message)}</div>`; } }; };
+  api("GET", "/api/public/branches/" + b.id + "/profiles").then(r => { profiles = r.profiles; pickStep(); }).catch(() => classicStep());
+}
+// ตั้ง / เปลี่ยน PIN (กด 2 รอบ) — first: หลังเข้าครั้งแรกด้วยรหัสผ่าน
+function pinSetup({ token, name, first, hasPin }) {
+  return new Promise(res => {
+    const m = openModal({ title: hasPin ? "เปลี่ยนรหัส PIN" : "ตั้งรหัส PIN เข้าใช้งาน", onClose: () => res(false), body: `<div class="muted small" style="text-align:center" data-t></div><div data-pad></div>${first ? `<div style="text-align:center"><a href="#" class="small muted" data-skip>ข้ามไปก่อน</a></div>` : ""}` });
+    const t = x => { $("[data-t]", m.el).innerHTML = x; }; let oldPin = "", p1 = "";
+    const ask1 = () => { t(`${name ? esc(name) + " · " : ""}ตั้งรหัส PIN ตัวเลข <b>4–6 หลัก</b> สำหรับเข้าระบบครั้งต่อไป`);
+      pinPad($("[data-pad]", m.el), { hint: "PIN ใหม่", onSubmit: async v => { p1 = v; ask2(); } }); };
+    const ask2 = () => { t("กด PIN เดิมอีกครั้งเพื่อยืนยัน");
+      pinPad($("[data-pad]", m.el), { hint: "ยืนยัน PIN", autoLen: p1.length, onSubmit: async (v, err) => { if (v !== p1) { err("PIN ไม่ตรงกัน ลองใหม่"); setTimeout(ask1, 900); return; }
+        await api("POST", "/api/user/pin", { pin: v, oldPin }, { token }); toast("ตั้ง PIN แล้ว — ครั้งหน้าเลือกชื่อแล้วกด PIN ได้เลย"); m.close(); res(true); } }); };
+    if (hasPin) { t("กด PIN ปัจจุบัน"); pinPad($("[data-pad]", m.el), { hint: "PIN ปัจจุบัน", onSubmit: async v => { oldPin = v; ask1(); } }); } else ask1();
+    const sk = $("[data-skip]", m.el); if (sk) sk.onclick = e => { e.preventDefault(); m.close(); };
+  });
 }
 // ผู้ใช้เข้าครั้งแรก / ถูกรีเซ็ตรหัส → ต้องตั้งรหัสใหม่ก่อนใช้งาน
 function userForceChange(bid) {
@@ -476,7 +534,7 @@ function branchNav() {
     { key: "attendance", label: "ลงเวลา / เช็คอิน", icon: "clock" },
     { sec: "บัตรเครดิต" }, { key: "cards", label: "บัตรเครดิต & ผ่อนชำระ", icon: "wallet", badge: S.pending && S.pending.cards },
     { sec: "ตั้งค่า" }, { key: "settings", label: "หมวด & ช่องทาง", icon: "settings" }, { key: "log", label: "Log การใช้งาน", icon: "history" },
-    { key: "password", label: S.binfo && S.binfo.me.kind === "user" ? "เปลี่ยนรหัสผ่านของฉัน" : "เปลี่ยนรหัสผ่านสาขา", icon: "key", show: true }];
+    { key: "password", label: S.binfo && S.binfo.me.employeeId ? "เปลี่ยน PIN ของฉัน" : S.binfo && S.binfo.me.kind === "user" ? "เปลี่ยนรหัสผ่านของฉัน" : "เปลี่ยนรหัสผ่านสาขา", icon: "key", show: true }];
   const vis = all.filter(n => (n.sec && n.show !== false) || (!n.sec && (n.show !== undefined ? n.show : canView(n.key)))).map(n => n.sec ? n : { ...n, href: b + n.key });
   return vis.filter((n, i) => !n.sec || (vis[i + 1] && !vis[i + 1].sec)); // ซ่อนหัวข้อที่ไม่มีเมนู
 }
@@ -563,7 +621,7 @@ BRANCH_PAGES.dashboard = { title: () => "ภาพรวม", async render(c) {
     </div>
     <div class="dash-grid even">
       <div class="card"><div class="card-h"><h3 class="grow">สต็อกใกล้หมด</h3><a class="btn sm" href="#/b/${S.bid}/stock">ดูสต็อก</a></div><div class="card-b flush">
-        ${s.stock.lowItems.length ? s.stock.lowItems.map(i => `<div class="list-row"><div class="grow bold">${esc(i.name)}</div><span class="chip ${i.qty <= 0 ? "bad" : "warn"}">เหลือ ${fmtQ(i.qty)} ${esc(i.unit)}</span><span class="muted small">จุดสั่งซื้อ ${fmtQ(i.minQty)}</span></div>`).join("") : emptyBox(s.stock.items ? "สต็อกทุกรายการยังเพียงพอ" : "ยังไม่มีสินค้าในสต็อก", "stock")}</div></div>
+        ${s.stock.lowItems.length ? s.stock.lowItems.map(i => `<div class="list-row"><div class="grow bold">${esc(i.name)}</div><span class="chip ${i.qty <= 0 ? "bad" : "warn"}">เหลือ ${qtyTxt(i, i.qty)}</span><span class="muted small">จุดสั่งซื้อ ${qtyTxt(i, i.minQty)}</span></div>`).join("") : emptyBox(s.stock.items ? "สต็อกทุกรายการยังเพียงพอ" : "ยังไม่มีสินค้าในสต็อก", "stock")}</div></div>
       <div class="card"><div class="card-h"><h3 class="grow">เอกสารล่าสุด</h3></div><div class="card-b flush">
         ${s.recent.length ? s.recent.map(r => `<div class="list-row" data-open="${r.id}" data-type="${r.type}" style="cursor:pointer"><span class="chip ${TYPE[r.type].chip} plain">${TYPE[r.type].th.split(" ")[0]}</span><div class="grow"><div class="desc bold" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(r.party || r.description)}</div><div class="muted small">${esc(r.docNo)} · ${thDate(r.date, true)}</div></div><div class="bold num">${baht(r.total)}</div></div>`).join("") : emptyBox("ยังไม่มีเอกสาร — เริ่มจากบันทึกรายรับหรือรายจ่าย", "file")}</div></div>
     </div>`;
@@ -745,7 +803,7 @@ function openStockPicker(line) {
       let list = q ? all.filter(i => (i.name + " " + (i.sku || "") + " " + (i.category || "")).toLowerCase().includes(q)) : all;
       if (q && !list.length) list = all; // ไม่เจอ → แสดงทั้งหมดให้เลือก
       $("[data-splist]", m.el).innerHTML = all.length ? list.slice(0, 80).map(i => `<button type="button" class="sp-item ${i.id === line.stockItemId ? "on" : ""}" data-sp="${i.id}">${ph(i)}
-        <span class="sp-t"><b>${esc(i.name)}</b><span class="muted small">${esc(i.category || "ไม่มีหมวด")} · เหลือ ${fmtQ(i.qty)} ${esc(i.unit)}${i.avgCost ? " · ทุนเฉลี่ย " + fmt(i.avgCost) : ""}</span></span><span class="sp-go">เลือก</span></button>`).join("")
+        <span class="sp-t"><b>${esc(i.name)}</b><span class="muted small">${esc(i.category || "ไม่มีหมวด")} · เหลือ ${qtyTxt(i, i.qty)}${i.avgCost ? " · ทุนเฉลี่ย " + fmt(i.avgCost) : ""}</span></span><span class="sp-go">เลือก</span></button>`).join("")
         + (q && !all.some(i => i.name.toLowerCase().includes(q)) ? `<div class="muted small" style="padding:6px 2px">ไม่พบ “${esc(q)}” — แสดงสินค้าทั้งหมด หรือสร้างใหม่ด้านล่าง</div>` : "")
         : `<div class="muted" style="padding:10px 2px">ยังไม่มีสินค้าในสต็อกเลย</div>`;
       $$("[data-sp]", m.el).forEach(b => { b.onclick = () => { fin(S.stockItems.find(x => x.id === b.dataset.sp)); oc(); }; });
@@ -1203,8 +1261,17 @@ const unitsOf = i => [{ n: i.unit || "", f: 1 }].concat(i.units || []);
 const ufOf = (i, u) => (unitsOf(i).find(x => x.n === u) || { f: 1 }).f;
 // v3.8 หน่วยที่ตั้งไว้ต่อสินค้าสำหรับแต่ละงาน (เบิก/รับเข้า/ตรวจนับ/สั่งซื้อ) + บังคับใช้
 const PREF_OF = { out: "out", waste: "out", xfer: "out", in: "in", count: "count", buy: "buy" };
-const prefU = (it, k) => { const u = it && it.unitPrefs && it.unitPrefs[PREF_OF[k] || k]; return u && unitsOf(it).some(x => x.n === u) ? u : (it ? it.unit : ""); };
-const lockU = (it, k) => !!(it && it.unitPrefs && it.unitPrefs.lock && it.unitPrefs[PREF_OF[k] || k]);
+// v3.8.1 ไม่ได้ตั้งหน่วยเฉพาะงาน → ใช้ “หน่วยแสดงคงเหลือ” (show)
+const prefRaw = (it, k) => { const p = it && it.unitPrefs; if (!p) return ""; const u = p[PREF_OF[k] || k]; if (u && unitsOf(it).some(x => x.n === u)) return u; const d = showU(it); return d !== it.unit ? d : ""; };
+const prefU = (it, k) => prefRaw(it, k) || (it ? it.unit : "");
+const lockU = (it, k) => !!(it && it.unitPrefs && it.unitPrefs.lock && prefRaw(it, k));
+// หน่วยที่ใช้แสดงยอดคงเหลือ: show → ตรวจนับ → สั่งซื้อ → เบิก → รับเข้า → หน่วยหลัก
+const showU = it => { const p = (it && it.unitPrefs) || {}; for (const k of ["show", "count", "buy", "out", "in"]) { const u = p[k]; if (u && unitsOf(it).some(x => x.n === u)) return u; } return it ? it.unit || "" : ""; };
+// "6 ถุง (12 กก)" — ไม่ลงตัว: "≈ 2.67 ถุง (8 กก)"
+const qtyTxt = (it, q, bold) => { q = Number(q) || 0; const u = showU(it), b = s => bold ? "<b>" + s + "</b>" : s;
+  if (!it || u === it.unit) return `${b(fmtQ(q))} ${esc(it ? it.unit : "")}`;
+  const v = q / ufOf(it, u), whole = Math.abs(v - Math.round(v)) < 1e-6;
+  return `${whole ? "" : "≈ "}${b(Number((whole ? Math.round(v) : v).toFixed(2)).toLocaleString("th-TH"))} ${esc(u)} <span class="q-base">(${fmtQ(q)} ${esc(it.unit)})</span>`; };
 // แสดงการแปลงหน่วยแบบอ่านง่าย: "1 ถุง = 2 กก." หรือ "2 กก. = 1 ถุง" (ตามที่ตั้งไว้)
 const uRel = (u, base) => u.a && u.b ? `${fmtQ(u.a)} ${u.n} = ${fmtQ(u.b)} ${base}` : u.f < 1 && Math.abs(1 / u.f - Math.round(1 / u.f)) < 1e-6 ? `${Math.round(1 / u.f)} ${u.n} = 1 ${base}` : `1 ${u.n} = ${fmtQ(u.f)} ${base}`;
 const unitSel = (i, cur, attr) => (i.units || []).length ? `<select class="input sm u-sel" ${attr}>${unitsOf(i).map((x, k) => opt(x.n, k === 0 ? (x.n || "หน่วยหลัก") : `${x.n} (${uRel(x, i.unit)})`, x.n === (cur || i.unit))).join("")}</select>` : `<span class="u-txt">${esc(i.unit || "")}</span>`;
@@ -1273,7 +1340,7 @@ async function stockQuick(c, st, self) {
     const groups = stockCats(show).map(n => ({ n, list: show.filter(i => (i.category || NOCAT) === n) }));
     $("[data-groups]", body).innerHTML = show.length ? groups.map(g => `<div class="q-group"><div class="q-gh">${esc(g.n)} <span>${g.list.length}</span></div><div class="q-grid">${g.list.map(i => { const inC = cart[i.id] != null;
       const cls = i.qty <= 0 ? "out" : i.low ? "low" : "";
-      return `<div class="q-item ${cls} ${inC ? "sel " + mode : ""} ${inC && mode === "in" ? "wide" : ""}" data-qi="${i.id}">${i.photoV ? `<div class="q-head"><span class="q-ph" style="background-image:url('${stockPhoto(i)}')"></span><div class="q-name">${esc(i.name)}</div></div>` : `<div class="q-name">${esc(i.name)}</div>`}<div class="q-left">เหลือ <b>${fmtQ(i.qty)}</b> ${esc(i.unit)}${i.qty <= 0 ? " · หมด" : i.low ? " · ใกล้หมด" : ""}</div>${i.pending ? `<div class="q-pend">รออนุมัติ ${i.pending} รายการ</div>` : ""}
+      return `<div class="q-item ${cls} ${inC ? "sel " + mode : ""} ${inC && mode === "in" ? "wide" : ""}" data-qi="${i.id}">${i.photoV ? `<div class="q-head"><span class="q-ph" style="background-image:url('${stockPhoto(i)}')"></span><div class="q-name">${esc(i.name)}</div></div>` : `<div class="q-name">${esc(i.name)}</div>`}<div class="q-left">เหลือ ${qtyTxt(i, i.qty, 1)}${i.qty <= 0 ? " · หมด" : i.low ? " · ใกล้หมด" : ""}</div>${i.pending ? `<div class="q-pend">รออนุมัติ ${i.pending} รายการ</div>` : ""}
         ${inC ? `<div class="q-edit" data-step><div class="q-step"><button type="button" data-dec>−</button><input inputmode="decimal" value="${cart[i.id]}" data-qin><button type="button" data-inc>+</button></div>
           ${(i.units || []).length ? `<div class="q-unit">${unitSel(i, cu[i.id], "data-qu")}</div>` : ""}
           ${mode === "in" ? `<label class="q-price"><span>ราคา / <i data-pu>${esc(cu[i.id] || i.unit)}</i></span><input inputmode="decimal" data-qp value="${st.cp[i.id] !== undefined ? esc(st.cp[i.id]) : ""}" placeholder="${fmt(r2(i.avgCost * fu(i, cu[i.id])))}"></label>` : ""}
@@ -1323,7 +1390,7 @@ async function stockQuick(c, st, self) {
   $("[data-cartgo]", body).onclick = () => {
     const ids = Object.keys(cart);
     const rows = ids.map(id => { const i = act.find(x => x.id === id), f = fu(i, cu[id]), u = cu[id] || i.unit, q = num(cart[id]);
-      return `<div class="cf-row"><div class="grow"><div class="bold">${esc(i.name)}</div><div class="small muted">คงเหลือ ${fmtQ(i.qty)} ${esc(i.unit)}${f !== 1 ? ` · ${fmtQ(q)} ${esc(u)} = ${fmtQ(q * f)} ${esc(i.unit)}` : ""}</div></div>
+      return `<div class="cf-row"><div class="grow"><div class="bold">${esc(i.name)}</div><div class="small muted">คงเหลือ ${qtyTxt(i, i.qty)}${f !== 1 ? ` · ${fmtQ(q)} ${esc(u)} = ${fmtQ(q * f)} ${esc(i.unit)}` : ""}</div></div>
         <div class="cf-q"><b>${fmtQ(q)}</b> ${esc(u)}${mode === "in" ? `<div class="small muted">@ ${fmt(priceOf(i))} = <b>${fmt(q * priceOf(i))}</b></div>` : ""}</div></div>`; }).join("");
     const m = openModal({ title: (mode === "out" ? "ยืนยันเบิกของ " : mode === "in" ? "ยืนยันรับเข้า " : mode === "xfer" ? "โยกของไปสาขาอื่น " : "ยืนยันของเสีย ") + ids.length + " รายการ", body: `${mode === "xfer" ? `<label class="field" style="margin-bottom:12px"><span>ไปสาขา <em>*</em></span><select class="input" name="to"><option value="">กำลังโหลด…</option></select></label>` : ""}<div class="q-confirm">${rows}</div>
       ${mode === "in" ? `<div class="cf-total">รวมมูลค่า <b>${baht(totalIn())}</b></div>` : ""}
@@ -1359,12 +1426,17 @@ async function stockShop(c, st, self) {
   const pos = d.pos, pend = pos.filter(p => p.status === "pending"), appr = pos.filter(p => p.status === "approved"), closed = pos.filter(p => !["pending", "approved"].includes(p.status));
   const catOf = x => x.category || NOCAT, order = listNames("stock_category");
   const sortCats = arr => [...new Set(arr.map(catOf))].sort((a, b) => { const ia = order.indexOf(a), ib = order.indexOf(b); return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib) || a.localeCompare(b, "th"); });
-  const defQty = x => { if (x.qty) return x.qty; if (!boss) return ""; if (x.kind === "auto") return Math.max(1, Math.ceil(x.minQty * 2 - x.left)); return 1; }; // พนักงาน: ช่องว่างให้ใส่จำนวนเอง
-  const unitOfSel = x => st.selU[x.id] || x.buyUnit || x.unit || (itemOf(x) || {}).unit || "";
+  // v3.8.1 หน่วยสั่งซื้อ: ใช้หน่วยที่ตั้งไว้ (สั่งซื้อ / แสดงคงเหลือ) — แถวเดิมที่บันทึกเป็นหน่วยหลักจะแปลงให้
+  const rowU = x => { const it = itemOf(x) || (x.kind === "auto" ? x : null);
+    if (x.kind === "auto") return (it && prefRaw(it, "buy")) || x.buyUnit || x.unit || "";
+    if (it && (!x.unit || x.unit === it.unit)) { const p = prefRaw(it, "buy"); if (p) return p; } return x.unit || (it || {}).unit || ""; };
+  const toU = (x, baseQty) => { const it = itemOf(x) || x, f = ufOf(it, rowU(x)); if (!(f > 0) || f === 1) return baseQty; const v = baseQty / f; return f > 1 ? Math.max(1, Math.ceil(v - 1e-9)) : Math.round(v * 100) / 100; };
+  const defQty = x => { if (x.qty) return x.unit && x.unit !== rowU(x) ? toU(x, x.qty * ufOf(itemOf(x) || x, x.unit)) : x.qty; if (!boss) return ""; if (x.kind === "auto") return toU(x, Math.max(1, Math.ceil(x.minQty * 2 - x.left))); return 1; }; // พนักงาน: ช่องว่างให้ใส่จำนวนเอง
+  const unitOfSel = x => st.selU[x.id] || rowU(x);
   const estOf = x => { const it = itemOf(x); return boss && it ? r2(it.avgCost * ufOf(it, unitOfSel(x))) : 0; };
   const info = x => { const it = itemOf(x);
-    if (x.kind === "auto") return `<span class="chip warn plain">ใกล้หมด</span> เหลือ ${fmtQ(x.left)} ${esc(x.unit)} · จุดสั่งซื้อ ${fmtQ(x.minQty)}`;
-    return (it ? `เหลือ ${fmtQ(it.qty)} ${esc(it.unit)}` : `<span class="muted">ของนอกสต็อก</span>`) + (x.note ? " · " + esc(x.note) : "") + ` · เพิ่มโดย ${esc(x.createdBy)}`; };
+    if (x.kind === "auto") { const ii = it || x; return `<span class="chip warn plain">ใกล้หมด</span> เหลือ ${qtyTxt(ii, x.left)} · จุดสั่งซื้อ ${qtyTxt(ii, x.minQty)}`; }
+    return (it ? `เหลือ ${qtyTxt(it, it.qty)}` : `<span class="muted">ของนอกสต็อก</span>`) + (x.note ? " · " + esc(x.note) : "") + ` · เพิ่มโดย ${esc(x.createdBy)}`; };
   const rowH = x => { const on = st.sel[x.id] != null, it = itemOf(x);
     return `<div class="sh-row ${on ? "on" : ""}" data-sr="${x.id}"><button type="button" class="sh-box ${on ? "sel" : ""}" data-pick="${x.id}" ${ed ? "" : "disabled"}>${on ? "✓" : ""}</button>
       ${it && it.photoV ? `<span class="sh-img" data-pick3="${x.id}" style="background-image:url('${stockPhoto(it)}')"></span>` : `<span class="sh-img ph" data-pick3="${x.id}">${esc((x.name || "?").slice(0, 2))}</span>`}
@@ -1581,7 +1653,7 @@ function shopBuyModal(x, it, after) {
   const isStock = !!it;
   const defU = isStock ? (x.unit && unitsOf(it).some(u => u.n === x.unit) ? x.unit : it.unit) : (x.unit || "");
   const m = openModal({ title: "ซื้อแล้ว · " + esc(x.name), body: `
-    ${isStock ? `<div class="muted small" style="margin-bottom:10px">คงเหลือในสต็อก ${fmtQ(it.qty)} ${esc(it.unit)}${unitsHint(it) ? " · " + esc(unitsHint(it)) : ""}${it.avgCost ? " · ทุนเฉลี่ย " + fmt(it.avgCost) + " / " + esc(it.unit) : ""}</div>` : `<div class="muted small" style="margin-bottom:10px">ของนี้ไม่ได้อยู่ในสต็อก — จะติ๊กว่าซื้อแล้วอย่างเดียว (จำนวน/ราคาไม่บังคับ)</div>`}
+    ${isStock ? `<div class="muted small" style="margin-bottom:10px">คงเหลือในสต็อก ${qtyTxt(it, it.qty)}${unitsHint(it) ? " · " + esc(unitsHint(it)) : ""}${it.avgCost ? " · ทุนเฉลี่ย " + fmt(it.avgCost) + " / " + esc(it.unit) : ""}</div>` : `<div class="muted small" style="margin-bottom:10px">ของนี้ไม่ได้อยู่ในสต็อก — จะติ๊กว่าซื้อแล้วอย่างเดียว (จำนวน/ราคาไม่บังคับ)</div>`}
     <div class="grid g2"><div class="field"><span style="display:block;font-size:13px;color:var(--text-2);margin-bottom:5px;font-weight:500">จำนวนที่ซื้อ ${isStock ? "<em>*</em>" : ""}</span><div class="row" style="gap:6px"><input class="input num grow" name="qty" inputmode="decimal" value="${x.qty || ""}" placeholder="0">${isStock ? unitSel(it, defU, 'name="unit" style="width:auto"') : `<input class="input" name="unit" style="width:90px" value="${esc(defU)}" placeholder="หน่วย">`}</div></div>
       <label class="field"><span>ราคาต่อ <span data-pu>${esc(defU || "หน่วย")}</span> (บาท)</span><input class="input num" name="price" inputmode="decimal" placeholder="${isStock ? fmt(it.avgCost * ufOf(it, defU)) : "0.00"}"></label></div>
     <div class="info-box" style="margin-top:10px" data-sum></div>
@@ -1619,7 +1691,7 @@ function shopAddModal(items, rows, after) {
     if (!pick) bindCatPicker(el); };
   const drawList = () => { const q = $("[data-aq]", el).value.trim().toLowerCase();
     const list = act.filter(i => !q || (i.name + " " + i.sku + " " + i.category).toLowerCase().includes(q)).slice(0, 60);
-    $("[data-alist]", el).innerHTML = list.length ? list.map(i => `<button type="button" class="sp-item ${pick && pick.id === i.id ? "on" : ""}" data-ai="${i.id}" ${inList.has(i.id) ? "disabled" : ""}>${i.photoV ? `<span class="sp-ph" style="background-image:url('${stockPhoto(i)}')"></span>` : `<span class="sp-ph">${icon("stock", "")}</span>`}<span class="sp-t"><b>${esc(i.name)}</b><span class="muted small">${esc(i.category || NOCAT)} · เหลือ ${fmtQ(i.qty)} ${esc(i.unit)}${i.low ? " · ใกล้หมด" : ""}</span></span><span class="sp-go">${inList.has(i.id) ? "อยู่ในลิสต์แล้ว" : pick && pick.id === i.id ? "✓" : "เลือก"}</span></button>`).join("")
+    $("[data-alist]", el).innerHTML = list.length ? list.map(i => `<button type="button" class="sp-item ${pick && pick.id === i.id ? "on" : ""}" data-ai="${i.id}" ${inList.has(i.id) ? "disabled" : ""}>${i.photoV ? `<span class="sp-ph" style="background-image:url('${stockPhoto(i)}')"></span>` : `<span class="sp-ph">${icon("stock", "")}</span>`}<span class="sp-t"><b>${esc(i.name)}</b><span class="muted small">${esc(i.category || NOCAT)} · เหลือ ${qtyTxt(i, i.qty)}${i.low ? " · ใกล้หมด" : ""}</span></span><span class="sp-go">${inList.has(i.id) ? "อยู่ในลิสต์แล้ว" : pick && pick.id === i.id ? "✓" : "เลือก"}</span></button>`).join("")
       : `<div class="muted small" style="padding:6px 2px">ไม่พบในสต็อก — เพิ่มเป็นของนอกสต็อกด้านล่างได้</div>`;
     $$("[data-ai]", el).forEach(b => { b.onclick = () => { pick = pick && pick.id === b.dataset.ai ? null : act.find(i => i.id === b.dataset.ai); drawList(); drawForm(); }; }); };
   $("[data-aq]", el).oninput = debounce(() => { pick = null; drawList(); drawForm(); }, 150);
@@ -1708,7 +1780,7 @@ BRANCH_PAGES.stock = { title: () => "สต็อกสินค้า", state: 
       const q = st.q.toLowerCase(); const rows = items.filter(i => (!q || (i.name + " " + i.sku).toLowerCase().includes(q)) && (!st.cat || i.category === st.cat) && (!st.low || (i.low && i.active)));
       $("[data-tbl]", c).innerHTML = rows.length ? `<table class="tbl"><thead><tr><th>สินค้า</th><th>หมวด</th><th class="num">คงเหลือ</th><th class="num">จุดสั่งซื้อ</th><th class="num">ต้นทุนเฉลี่ย/หน่วย</th><th class="num">มูลค่า</th><th>สถานะ</th></tr></thead><tbody>
         ${rows.map(i => `<tr class="click" data-id="${i.id}" style="${i.active ? "" : "opacity:.55"}"><td><div class="d-cell">${i.photoV ? `<span class="rthumb" style="background-image:url('${stockPhoto(i)}')"></span>` : ""}<div><div class="bold">${esc(i.name)}</div>${i.sku ? `<div class="muted small">${esc(i.sku)}</div>` : ""}</div></div></td><td class="small">${esc(i.category || "-")}</td>
-          <td class="num bold">${fmtQ(i.qty)} <span class="muted small">${esc(i.unit)}</span></td><td class="num muted">${i.minQty ? fmtQ(i.minQty) : "-"}</td><td class="num">${fmt(i.avgCost)}</td><td class="num">${fmt(i.value)}</td>
+          <td class="num bold">${qtyTxt(i, i.qty)}</td><td class="num muted">${i.minQty ? qtyTxt(i, i.minQty) : "-"}</td><td class="num">${fmt(i.avgCost)}</td><td class="num">${fmt(i.value)}</td>
           <td>${!i.active ? `<span class="chip">ปิดใช้งาน</span>` : i.qty <= 0 ? `<span class="chip bad">หมด</span>` : i.low ? `<span class="chip warn">ใกล้หมด</span>` : `<span class="chip good">ปกติ</span>`}${i.pending ? ` <span class="chip warn plain">รออนุมัติ ${i.pending}</span>` : ""}</td></tr>`).join("")}</tbody>
         <tfoot><tr><td colspan="5">รวม ${rows.length} รายการ</td><td class="num">${fmt(rows.reduce((a, i) => a + i.value, 0))}</td><td></td></tr></tfoot></table>` : emptyBox(items.length ? "ไม่พบสินค้า" : "ยังไม่มีสินค้า — กด “เพิ่มสินค้า” เพื่อเริ่มต้น", "stock");
       $$("tr[data-id]", c).forEach(tr => { tr.onclick = () => stockItemDetail(tr.dataset.id, () => self.render(c)); });
@@ -1876,9 +1948,9 @@ function stockItemModal(item, after) {
     $("[data-urows]", m.el).innerHTML = urows.map((u, k) => `<div class="u-row" data-k="${k}"><input class="input sm num u-a" data-ua value="${u.a === "" || u.a == null ? 1 : u.a}" inputmode="decimal"><input class="input sm" data-un value="${esc(u.n || "")}" placeholder="เช่น ถุง" autocomplete="off"><span>=</span><input class="input sm num" data-uf value="${u.b || ""}" inputmode="decimal" placeholder="2"><span class="u-base">${esc(base)}</span><button type="button" class="btn ghost sm icon" data-urm>${icon("trash")}</button></div>`).join("");
     $$(".u-row", m.el).forEach(r => { const k = +r.dataset.k; $("[data-un]", r).oninput = e => { urows[k].n = e.target.value; }; $("[data-uf]", r).oninput = e => { urows[k].b = e.target.value; }; $("[data-ua]", r).oninput = e => { urows[k].a = e.target.value; }; $("[data-urm]", r).onclick = () => { urows.splice(k, 1); drawU(); drawP(); }; }); };
   const prefs = { ...(item.unitPrefs || {}) };
-  const PL4 = [["out", "เบิก / ของเสีย"], ["in", "รับเข้า"], ["count", "ตรวจนับ"], ["buy", "สั่งซื้อ / รายการที่จะซื้อ"]];
+  const PL4 = [["show", "แสดงยอดคงเหลือเป็น"], ["out", "เบิก / ของเสีย"], ["in", "รับเข้า"], ["count", "ตรวจนับ"], ["buy", "สั่งซื้อ / รายการที่จะซื้อ"]];
   const drawP = () => { const base = $("[name=unit]", m.el).value.trim(), names = [base].concat(urows.map(u => String(u.n || "").trim())).filter(Boolean);
-    $("[data-prefs]", m.el).innerHTML = PL4.map(([k, l]) => `<label class="field"><span>${l}</span><select class="input" data-pk4="${k}">${names.map(n => opt(n, n + (n === base ? " (หน่วยหลัก)" : ""), n === (prefs[k] || base))).join("")}</select></label>`).join("");
+    $("[data-prefs]", m.el).innerHTML = PL4.map(([k, l]) => `<label class="field"><span>${l}</span><select class="input" data-pk4="${k}">${names.map(n => opt(n, n + (n === base ? " (หน่วยหลัก)" : ""), n === (prefs[k] || showU({ unit: base, units: urows.map(u => ({ n: String(u.n || "").trim() })), unitPrefs: prefs })))).join("")}</select></label>`).join("");
     $$("[data-pk4]", m.el).forEach(x => { x.onchange = () => { prefs[x.dataset.pk4] = x.value; }; }); };
   $("[data-urows]", m.el).addEventListener("change", drawP); $("[data-urows]", m.el).addEventListener("focusout", drawP);
   $("[name=unit]", m.el).addEventListener("change", drawP);
@@ -1898,8 +1970,8 @@ function stockItemModal(item, after) {
 async function stockItemDetail(id, after) {
   const it = (S.stockItems || await loadStockItems()).find(x => x.id === id); if (!it) return;
   const mv = (await bapi("GET", "/stock/moves?from=2000-01-01&to=2100-12-31&itemId=" + id)).moves;
-  const m = openModal({ title: esc(it.name), size: "xl", body: `${it.photoV ? `<div class="detail-ph" data-dph style="background-image:url('${stockPhoto(it)}')"></div>` : ""}<div class="pay-grid" style="margin-bottom:16px"><div class="mini-kpi"><div class="l">คงเหลือ</div><div class="v">${fmtQ(it.qty)} ${esc(it.unit)}</div></div><div class="mini-kpi"><div class="l">ต้นทุนเฉลี่ย/หน่วย</div><div class="v">${baht(it.avgCost)}</div></div>
-      <div class="mini-kpi"><div class="l">มูลค่าคงเหลือ</div><div class="v">${baht(it.value)}</div></div><div class="mini-kpi"><div class="l">จุดสั่งซื้อ</div><div class="v">${it.minQty ? fmtQ(it.minQty) + " " + esc(it.unit) : "-"}</div></div></div>
+  const m = openModal({ title: esc(it.name), size: "xl", body: `${it.photoV ? `<div class="detail-ph" data-dph style="background-image:url('${stockPhoto(it)}')"></div>` : ""}<div class="pay-grid" style="margin-bottom:16px"><div class="mini-kpi"><div class="l">คงเหลือ</div><div class="v">${qtyTxt(it, it.qty)}</div></div><div class="mini-kpi"><div class="l">ต้นทุนเฉลี่ย/หน่วย</div><div class="v">${baht(it.avgCost)}</div></div>
+      <div class="mini-kpi"><div class="l">มูลค่าคงเหลือ</div><div class="v">${baht(it.value)}</div></div><div class="mini-kpi"><div class="l">จุดสั่งซื้อ</div><div class="v">${it.minQty ? qtyTxt(it, it.minQty) : "-"}</div></div></div>
     ${unitsHint(it) ? `<div class="info-box" style="margin-bottom:12px">หน่วยอื่น: ${esc(unitsHint(it))} — รับเข้า/เบิกเป็นหน่วยเหล่านี้ได้ ระบบแปลงเป็น ${esc(it.unit)} ให้</div>` : ""}
     <div class="section-t">บัตรสต็อก (Stock Card)</div><div class="card tbl-wrap" data-mv>${movesTable(mv, false)}</div>`,
     foot: canEdit("stock") ? `<div class="left"><button class="btn danger" data-del>${icon("trash")} ลบสินค้า</button><button class="btn" data-act>${it.active ? "ปิดใช้งาน" : "เปิดใช้งาน"}</button>${S.adminToken ? `<button class="btn" data-cpy>${icon("copy")} คัดลอกไปสาขาอื่น</button>` : ""}</div><button class="btn" data-in>${icon("income")} รับเข้า</button><button class="btn" data-out>${icon("expense")} เบิกใช้</button><button class="btn primary" data-edit>${icon("edit")} แก้ไข</button>` : `<button class="btn" data-close>ปิด</button>` });
@@ -1938,13 +2010,13 @@ async function stockBatchModal(kind, preId, after) {
   const totalOf = () => sel.reduce((a, l) => { const it = items.find(i => i.id === l.id); const pr = l.price === "" ? it.avgCost * ufOf(it, l.unit) : num(l.price); return a + num(l.qty) * pr; }, 0);
   const drawTotal = () => { const t = $("[data-btotal]", el); if (t) t.textContent = sel.length ? "รวม " + baht(totalOf()) : ""; };
   const lineInfo = l => { const it = items.find(i => i.id === l.id), f = ufOf(it, l.unit), bq = num(l.qty) * f;
-    if (kind === "count") return l.qty === "" ? `ในระบบ ${fmtQ(it.qty)} ${esc(it.unit)}` : `ในระบบ ${fmtQ(it.qty)} → ต่าง <b class="${bq - it.qty < 0 ? "neg" : "pos"}">${bq - it.qty > 0 ? "+" : ""}${fmtQ(bq - it.qty)}</b> ${esc(it.unit)}`;
+    if (kind === "count") return l.qty === "" ? `ในระบบ ${qtyTxt(it, it.qty)}` : `ในระบบ ${fmtQ(it.qty)} → ต่าง <b class="${bq - it.qty < 0 ? "neg" : "pos"}">${bq - it.qty > 0 ? "+" : ""}${fmtQ(bq - it.qty)}</b> ${esc(it.unit)}`;
     if (kind === "in") { const pr = l.price === "" ? it.avgCost * f : num(l.price); return `${f !== 1 && l.qty !== "" ? `= ${fmtQ(bq)} ${esc(it.unit)} · ` : ""}${pr ? `ทุน ${fmt(pr / f)} / ${esc(it.unit)} · ` : ""}รวม <b>${fmt(num(l.qty) * pr)}</b>`; }
-    const over = bq > it.qty + 1e-9; return `${f !== 1 && l.qty !== "" ? `= ${fmtQ(bq)} ${esc(it.unit)} · ` : ""}<span class="${over ? "neg" : ""}">เหลือ ${fmtQ(it.qty)} ${esc(it.unit)}${over ? " — ไม่พอ" : ""}</span>`; };
+    const over = bq > it.qty + 1e-9; return `${f !== 1 && l.qty !== "" ? `= ${fmtQ(bq)} ${esc(it.unit)} · ` : ""}<span class="${over ? "neg" : ""}">เหลือ ${qtyTxt(it, it.qty)}${over ? " — ไม่พอ" : ""}</span>`; };
   const drawSel = () => {
     $("[data-seln]", el).textContent = sel.length ? `(${sel.length})` : "";
     $("[data-sel]", el).innerHTML = sel.length ? sel.map((l, k) => { const it = items.find(i => i.id === l.id); const f = ufOf(it, l.unit);
-      return `<div class="bt-row" data-k="${k}"><div class="bt-top">${it.photoV ? `<span class="q-ph" style="background-image:url('${stockPhoto(it)}')"></span>` : ""}<div class="grow"><b>${esc(it.name)}</b><div class="muted small">${esc(it.category || NOCAT)} · เหลือ ${fmtQ(it.qty)} ${esc(it.unit)}${unitsHint(it) ? " · " + esc(unitsHint(it)) : ""}</div></div><button type="button" class="btn ghost sm icon" data-brm title="เอาออก">${icon("x")}</button></div>
+      return `<div class="bt-row" data-k="${k}"><div class="bt-top">${it.photoV ? `<span class="q-ph" style="background-image:url('${stockPhoto(it)}')"></span>` : ""}<div class="grow"><b>${esc(it.name)}</b><div class="muted small">${esc(it.category || NOCAT)} · เหลือ ${qtyTxt(it, it.qty)}${unitsHint(it) ? " · " + esc(unitsHint(it)) : ""}</div></div><button type="button" class="btn ghost sm icon" data-brm title="เอาออก">${icon("x")}</button></div>
         <div class="bt-in"><input class="input num" data-bqty inputmode="decimal" value="${esc(l.qty)}" placeholder="${K.q}">${unitSel(it, l.unit, "data-bu")}
           ${kind === "in" ? `<span class="muted">×</span><input class="input num" data-bpr inputmode="decimal" value="${esc(l.price)}" placeholder="${fmt(it.avgCost * f)}" title="ราคาต่อ ${esc(l.unit)}"><span class="muted small" data-bpu>/ ${esc(l.unit || it.unit)}</span>` : ""}</div>
         ${kind === "in" ? (l.pack ? `<div class="pk-chip" data-bpk>📦 ${packTxt(l.pack)} <span class="pk-ed">แก้</span></div>` : `<button type="button" class="pk-add" data-bpk>${icon("plus")} หน่วยแพ็ค <span class="muted">(ถุง × กก.)</span></button>`) : ""}
@@ -1970,7 +2042,7 @@ async function stockBatchModal(kind, preId, after) {
     const groups = stockCats(show).map(n => ({ n, list: show.filter(i => (i.category || NOCAT) === n) }));
     $("[data-bgrid]", el).innerHTML = show.length ? groups.map(g => `<div class="q-gh">${esc(g.n)} <span>${g.list.length}</span></div><div class="q-grid">${g.list.map(i => { const on = sel.some(l => l.id === i.id);
       return `<button type="button" class="q-item bt-card ${i.qty <= 0 ? "out" : i.low ? "low" : ""} ${on ? "sel" : ""}" data-bi="${i.id}">${i.photoV ? `<div class="q-head"><span class="q-ph" style="background-image:url('${stockPhoto(i)}')"></span><div class="q-name">${esc(i.name)}</div></div>` : `<div class="q-name">${esc(i.name)}</div>`}
-        <div class="q-left">เหลือ <b>${fmtQ(i.qty)}</b> ${esc(i.unit)}</div><div class="q-tap">${on ? "✓ เลือกแล้ว" : "+ แตะเพื่อเพิ่ม"}</div></button>`; }).join("")}</div>`).join("") : emptyBox("ไม่พบสินค้า", "stock");
+        <div class="q-left">เหลือ ${qtyTxt(i, i.qty, 1)}</div><div class="q-tap">${on ? "✓ เลือกแล้ว" : "+ แตะเพื่อเพิ่ม"}</div></button>`; }).join("")}</div>`).join("") : emptyBox("ไม่พบสินค้า", "stock");
     $$("[data-bi]", el).forEach(b => { b.onclick = () => { const id = b.dataset.bi; const k = sel.findIndex(l => l.id === id);
       if (k < 0) { add(id); drawSel(); drawGrid(); const rows = $$(".bt-row", el); const r = rows[rows.length - 1]; if (r) { r.scrollIntoView({ block: "center", behavior: "smooth" }); setTimeout(() => $("[data-bqty]", r).focus({ preventScroll: true }), 250); } }
       else { const r = $$(".bt-row", el)[k]; if (r) { r.scrollIntoView({ block: "center", behavior: "smooth" }); r.classList.add("flash"); setTimeout(() => r.classList.remove("flash"), 800); } } }; });
@@ -1989,11 +2061,11 @@ async function stockMoveModal(kind, itemId, after) {
   const items = (await loadStockItems()).filter(i => i.active);
   if (!items.length) return toast("ยังไม่มีสินค้า — เพิ่มสินค้าก่อน", "bad");
   const lines = [{ itemId: itemId || "", qty: "", unitCost: "" }];
-  const itemOpts = sel => `<option value="">— เลือกสินค้า —</option>` + items.map(i => opt(i.id, i.name + " · เหลือ " + fmtQ(i.qty) + " " + i.unit, i.id === sel)).join("");
+  const itemOpts = sel => `<option value="">— เลือกสินค้า —</option>` + items.map(i => opt(i.id, i.name + " · เหลือ " + qtyTxt(i, i.qty).replace(/<[^>]+>/g, ""), i.id === sel)).join("");
   const lineRow = (l, i) => { const it = items.find(x => x.id === l.itemId); return `<tr data-i="${i}"><td class="c-name"><select class="input sm" data-f="itemId">${itemOpts(l.itemId)}</select></td>
     <td style="width:130px"><input class="input sm num" data-f="qty" value="${esc(l.qty)}" inputmode="decimal" placeholder="${kind === "count" ? "ยอดนับจริง" : "จำนวน"}"></td>
     ${kind === "in" ? `<td style="width:130px"><input class="input sm num" data-f="unitCost" value="${esc(l.unitCost)}" inputmode="decimal" placeholder="${it ? fmt(it.avgCost) : "0.00"}"></td>` : ""}
-    <td class="small muted" style="width:150px;padding-top:12px" data-info>${it ? (kind === "count" ? "ในระบบ " + fmtQ(it.qty) + (l.qty !== "" ? ` → ต่าง <b>${fmtQ(num(l.qty) - it.qty)}</b>` : "") : "คงเหลือ " + fmtQ(it.qty) + " " + esc(it.unit)) : ""}</td>
+    <td class="small muted" style="width:150px;padding-top:12px" data-info>${it ? (kind === "count" ? "ในระบบ " + fmtQ(it.qty) + (l.qty !== "" ? ` → ต่าง <b>${fmtQ(num(l.qty) - it.qty)}</b>` : "") : "คงเหลือ " + qtyTxt(it, it.qty)) : ""}</td>
     <td style="width:36px"><button class="btn ghost sm icon" data-rm>${icon("trash")}</button></td></tr>`; };
   const m = openModal({ title: MOVE[kind].th + "สินค้า", size: "lg", sticky: true, body: `
     ${kind === "in" ? `<div class="info-box" style="margin-bottom:14px">ใช้สำหรับรับของเข้าที่ไม่ได้บันทึกเป็นรายจ่าย (เช่น ยอดยกมา โอนจากที่อื่น) — ถ้าซื้อของ แนะนำให้บันทึกที่ “รายจ่าย” แล้วผูกสต็อก จะได้ทั้งบัญชีและสต็อกในครั้งเดียว</div>` : ""}
@@ -2023,11 +2095,11 @@ BRANCH_PAGES.employees = { title: () => "พนักงาน", async render(c)
   const self = this;
   c.innerHTML = `<div class="page-head"><div class="grow"><h2>พนักงาน</h2><div class="muted small">ข้อมูลพนักงานและอัตราค่าจ้างของสาขา ใช้คำนวณเงินเดือนอัตโนมัติ · ตั้ง PIN ให้พนักงานเพื่อใช้เช็คอินเข้างาน</div></div>${canEdit("employees") ? `<button class="btn primary" data-new>${icon("plus")} เพิ่มพนักงาน</button>` : ""}</div><div class="card"><div class="tbl-wrap" data-tbl><div class="boot" style="height:160px"><div class="spinner"></div></div></div></div>`;
   if ($("[data-new]", c)) $("[data-new]", c).onclick = () => empModal(null, () => self.render(c));
-  const emps = S.emps = (await bapi("GET", "/employees")).employees;
-  $("[data-tbl]", c).innerHTML = emps.length ? `<table class="tbl"><thead><tr><th>รหัส</th><th>ชื่อ-สกุล</th><th>ตำแหน่ง</th><th>รูปแบบค่าจ้าง</th><th class="num">อัตรา</th><th>ประกันสังคม</th><th>บัญชีรับเงิน</th><th>PIN เช็คอิน</th><th>สถานะ</th></tr></thead><tbody>
+  const er = await bapi("GET", "/employees"); const emps = S.emps = er.employees; S.empMeta = { menus: er.menus || [], my: er.myPerms || { menus: {}, approve: {} } };
+  $("[data-tbl]", c).innerHTML = emps.length ? `<table class="tbl"><thead><tr><th>รหัส</th><th>ชื่อ-สกุล</th><th>ตำแหน่ง</th><th>รูปแบบค่าจ้าง</th><th class="num">อัตรา</th><th>ประกันสังคม</th><th>บัญชีรับเงิน</th><th>PIN</th><th>เข้าใช้ระบบ</th><th>สถานะ</th></tr></thead><tbody>
     ${emps.map(e => `<tr class="click" data-id="${e.id}" style="${e.active ? "" : "opacity:.55"}"><td class="muted">${esc(e.code)}</td><td><div class="d-cell">${empAvatar(e)}<div><div class="bold">${esc(e.name)}${e.nickname ? ` <span class="muted">(${esc(e.nickname)})</span>` : ""}</div><div class="muted small">${e.startDate ? "เริ่มงาน " + thDate(e.startDate, true) : ""}${e.fileCount ? ` · ${icon("clip", "").replace("<svg", '<svg style="width:12px;height:12px;vertical-align:-2px"')} เอกสาร ${e.fileCount}` : ""}</div></div></div></td>
       <td>${esc(e.position || "-")}</td><td>${e.payType === "daily" ? "รายวัน" : "รายเดือน"}</td><td class="num bold">${baht(e.rate)}<span class="muted small">/${e.payType === "daily" ? "วัน" : "เดือน"}</span></td>
-      <td>${e.sso ? `<span class="chip blue">หักประกันสังคม</span>` : `<span class="chip">ไม่หัก</span>`}</td><td class="small">${esc(e.bankName)} ${esc(e.bankAccount)}</td><td>${e.hasPin ? `<span class="chip good plain">ตั้งแล้ว</span>` : `<span class="chip plain">ยังไม่ตั้ง</span>`}</td><td>${e.active ? `<span class="chip good">ทำงานอยู่</span>` : `<span class="chip">ลาออก / ปิด</span>`}</td></tr>`).join("")}</tbody></table>`
+      <td>${e.sso ? `<span class="chip blue">หักประกันสังคม</span>` : `<span class="chip">ไม่หัก</span>`}</td><td class="small">${esc(e.bankName)} ${esc(e.bankAccount)}</td><td>${e.hasPin ? `<span class="chip good plain">ตั้งแล้ว</span>` : `<span class="chip plain">ยังไม่ตั้ง</span>`}</td><td>${e.access && e.access.enabled ? `<span class="chip blue plain">เปิด</span>` : `<span class="muted small">—</span>`}</td><td>${e.active ? `<span class="chip good">ทำงานอยู่</span>` : `<span class="chip">ลาออก / ปิด</span>`}</td></tr>`).join("")}</tbody></table>`
     : emptyBox("ยังไม่มีพนักงาน — กด “เพิ่มพนักงาน”", "users");
   $$("tr[data-id]", c).forEach(tr => { tr.onclick = () => empModal(emps.find(e => e.id === tr.dataset.id), () => self.render(c)); });
 } };
@@ -2075,9 +2147,14 @@ function empModal(e, after) {
     <label class="field"><span>เลขบัตรประชาชน</span><input class="input" name="idCard" value="${esc(e.idCard)}" inputmode="numeric" maxlength="17"></label>
     <label class="field"><span>ธนาคาร</span><input class="input" name="bankName" value="${esc(e.bankName)}" list="bank-dl"><datalist id="bank-dl">${["กสิกรไทย", "ไทยพาณิชย์", "กรุงเทพ", "กรุงไทย", "กรุงศรีอยุธยา", "ทหารไทยธนชาต (ttb)", "ออมสิน", "ธ.ก.ส.", "พร้อมเพย์"].map(n => opt(n)).join("")}</datalist></label>
     <label class="field"><span>เลขที่บัญชี</span><input class="input" name="bankAccount" value="${esc(e.bankAccount)}"></label></div>
-    <div class="section-t" style="margin-top:18px">PIN สำหรับเช็คอินเข้า-ออกงาน</div><div class="grid g3">
+    <div class="section-t" style="margin-top:18px">PIN (ใช้เข้าระบบ + เช็คอินเข้า-ออกงาน)</div><div class="grid g3">
     <label class="field"><span>${e.hasPin ? "ตั้ง PIN ใหม่ (เว้นว่าง = ใช้ PIN เดิม)" : "PIN 4-6 หลัก"}</span><input class="input" name="pin" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="${e.hasPin ? "••••" : "เช่น 1234"}"></label>
-    <div class="field" style="align-self:end">${e.hasPin ? `<label class="check" style="height:38px"><input type="checkbox" name="clearPin"> ลบ PIN (ปิดการเช็คอินของคนนี้)</label>` : `<div class="field-hint">พนักงานใช้ PIN นี้ยืนยันตัวตนตอนเช็คอินบนมือถือ</div>`}</div></div>
+    <div class="field" style="align-self:end">${e.hasPin ? `<label class="check" style="height:38px"><input type="checkbox" name="clearPin"> ลบ PIN (ปิดการเช็คอินของคนนี้)</label>` : `<div class="field-hint">พนักงานใช้ PIN นี้กดเข้าระบบ และยืนยันตอนเช็คอินบนมือถือ</div>`}</div></div>
+    ${ced && S.empMeta ? `<div class="section-t" style="margin-top:18px">สิทธิ์เข้าใช้ระบบ</div>
+      <label class="check chip-check"><input type="checkbox" data-acc ${e.access && e.access.enabled ? "checked" : ""}> เปิดให้เข้าใช้ระบบ — ชื่อจะขึ้นที่หน้าเข้าสาขา แตะชื่อแล้วกด PIN</label>
+      <div data-accbox style="margin-top:10px"><div class="row wrap" style="margin-bottom:10px"><span class="muted small">ชุดสำเร็จรูป:</span>${Object.keys(PERM_PRESETS).map(k => `<button type="button" class="btn sm" data-preset="${k}">${PERM_PRESETS[k][0]}</button>`).join("")}</div>
+        <div class="perm-grid" data-perms></div>
+        <div class="row wrap" style="margin-top:10px"><label class="check chip-check"><input type="checkbox" data-ap="approveStock" ${e.access && e.access.approveStock ? "checked" : ""}> อนุมัติสต็อก</label><label class="check chip-check"><input type="checkbox" data-ap="approveLeave" ${e.access && e.access.approveLeave ? "checked" : ""}> อนุมัติการลา</label><label class="check chip-check"><input type="checkbox" data-ap="approveAdvance" ${e.access && e.access.approveAdvance ? "checked" : ""}> อนุมัติเบิกเงิน</label></div></div>` : ""}
     <label class="field" style="margin-top:14px"><span>หมายเหตุ</span><input class="input" name="note" value="${esc(e.note)}"></label>
     <div class="section-t" style="margin-top:18px">เอกสารพนักงาน</div>
     ${isNew ? `<div class="muted small">บันทึกข้อมูลพนักงานก่อน แล้วเปิดอีกครั้งเพื่อแนบเอกสาร (บัตรประชาชน สัญญาจ้าง ฯลฯ)</div>` : `<div data-edocs><div class="muted small">กำลังโหลด…</div></div>
@@ -2087,12 +2164,25 @@ function empModal(e, after) {
   const getPhoto = ced ? bindPhotoBox(m.el) : () => undefined;
   if (!isNew) bindEmpDocs(m.el, e, ced);
   const bigPh = $(".emp-ph-big", m.el); if (bigPh) bigPh.onclick = () => lightbox([{ url: empPhoto(e), name: e.name }], 0);
+  // สิทธิ์เข้าใช้ระบบ (ให้ได้ไม่เกินสิทธิ์ของคนที่ตั้ง)
+  const accChk = $("[data-acc]", m.el), perms = { ...((e.access && e.access.perms) || {}) };
+  if (accChk) { const meta = S.empMeta, my = meta.my, LVc = { none: 0, view: 1, edit: 2 }, capOk = (k, v) => my.full || LVc[v] <= LVc[(my.menus || {})[k] || "none"];
+    const lv = [["none", "ไม่เห็น"], ["view", "ดูอย่างเดียว"], ["edit", "แก้ไขได้"]];
+    const drawPerms = () => { $("[data-perms]", m.el).innerHTML = meta.menus.map(x => `<div class="perm-row"><div class="grow">${esc(x.label)}</div><div class="seg">${lv.map(([k, l]) => `<button type="button" data-pk="${x.key}" data-pv="${k}" class="${(perms[x.key] || "none") === k ? "on " + k : ""}" ${capOk(x.key, k) ? "" : "disabled"}>${l}</button>`).join("")}</div></div>`).join("");
+      $$("[data-pk]", m.el).forEach(b => { b.onclick = () => { perms[b.dataset.pk] = b.dataset.pv; drawPerms(); }; }); };
+    drawPerms();
+    $$("[data-ap]", m.el).forEach(x => { const k = { approveStock: "stock", approveLeave: "leave", approveAdvance: "advance" }[x.dataset.ap]; if (!my.full && !(my.approve || {})[k]) { x.disabled = true; x.parentElement.style.opacity = ".5"; } });
+    $$("[data-preset]", m.el).forEach(b => { b.onclick = () => { const p = PERM_PRESETS[b.dataset.preset]; Object.keys(perms).forEach(k => delete perms[k]); Object.entries(p[1](meta.menus)).forEach(([k, v]) => { if (capOk(k, v)) perms[k] = v; });
+      [["approveStock", "s"], ["approveLeave", "l"], ["approveAdvance", "a"]].forEach(([n, f]) => { const x = $(`[data-ap=${n}]`, m.el); if (!x.disabled) x.checked = !!p[2][f]; }); drawPerms(); }; });
+    const sync = () => { $("[data-accbox]", m.el).hidden = !accChk.checked; }; accChk.onchange = sync; sync(); }
   $("[name=payType]", m.el).onchange = ev => { $("[data-ratelbl]", m.el).innerHTML = `อัตรา (บาท/${ev.target.value === "daily" ? "วัน" : "เดือน"}) <em>*</em>`; };
   const sv = $("[data-save]", m.el);
   if (!sv) return;
   sv.onclick = () => withBtn(sv, async () => { const f = formData(m.el); f.rate = num(f.rate, NaN); if (!isFinite(f.rate)) throw new Error("กรุณาใส่อัตราค่าจ้าง");
     f.pin = String(f.pin || "").trim(); if (f.pin && !/^\d{4,6}$/.test(f.pin)) throw new Error("PIN ต้องเป็นตัวเลข 4-6 หลัก");
     const pv = getPhoto(); if (pv !== undefined) f.photo = pv;
+    if (accChk) { f.access = { enabled: accChk.checked, perms, ...Object.fromEntries($$("[data-ap]", m.el).map(x => [x.dataset.ap, x.checked])) };
+      if (accChk.checked && !f.pin && (!e.hasPin || f.clearPin)) throw new Error("เปิดเข้าใช้ระบบแล้ว กรุณาตั้ง PIN ให้พนักงาน (ใช้กดเข้าระบบ)"); }
     if (isNew) await bapi("POST", "/employees", f); else await bapi("PUT", "/employees/" + e.id, f); toast("บันทึกข้อมูลพนักงานแล้ว"); m.close(); after(); }).catch(() => {});
   const act = $("[data-act]", m.el); if (act) act.onclick = async () => { await bapi("PUT", "/employees/" + e.id, { active: !e.active }); toast("อัปเดตสถานะแล้ว"); m.close(); after(); };
   const del = $("[data-del]", m.el); if (del) del.onclick = async () => { if (!await confirmBox("ลบพนักงาน " + e.name + "?", { danger: true, okText: "ลบ" })) return; try { await bapi("DELETE", "/employees/" + e.id); toast("ลบแล้ว"); m.close(); after(); } catch (err) { toast(err.message, "bad"); } };
@@ -2838,11 +2928,14 @@ BRANCH_PAGES.settings = { title: () => "หมวด & ช่องทาง", s
 } };
 BRANCH_PAGES.password = { title: () => S.binfo.me.kind === "user" ? "เปลี่ยนรหัสผ่านของฉัน" : "เปลี่ยนรหัสผ่านสาขา", async render(c) {
   if (S.binfo.me.kind === "user") {
-    c.innerHTML = `<div class="card" style="max-width:480px"><div class="card-h"><h3>บัญชีผู้ใช้: ${esc(S.binfo.me.username)}</h3></div><form class="card-b stack" data-f>
+    c.innerHTML = `${S.binfo.me.employeeId ? `<div class="card" style="max-width:480px;margin-bottom:14px"><div class="card-h"><h3>รหัส PIN เข้าใช้งาน</h3></div><div class="card-b"><div class="muted small" style="margin-bottom:10px">หน้าเข้าสาขา: เลือกชื่อของคุณ แล้วกด PIN ตัวเลข 4–6 หลัก · ${S.binfo.me.hasPin ? `<span class="chip good plain">ตั้งแล้ว</span>` : `<span class="chip warn plain">ยังไม่ได้ตั้ง</span>`}</div><button class="btn primary" data-pin>${icon("key")} ${S.binfo.me.hasPin ? "เปลี่ยน PIN" : "ตั้ง PIN"}</button></div></div>` : ""}
+    ${S.binfo.me.employeeId ? "" : `<div class="card" style="max-width:480px"><div class="card-h"><h3>บัญชีผู้ใช้: ${esc(S.binfo.me.username)}</h3></div><form class="card-b stack" data-f>
       <label class="field"><span>รหัสผ่านปัจจุบัน</span>${pwInput("oldPassword", "", "current-password")}</label><label class="field"><span>รหัสผ่านใหม่ (อย่างน้อย 6 ตัว)</span>${pwInput("newPassword", "", "new-password")}</label><label class="field"><span>ยืนยันรหัสผ่านใหม่</span>${pwInput("confirm", "", "new-password")}</label>
-      <div class="field-hint">อุปกรณ์อื่นที่เข้าด้วยบัญชีนี้อยู่จะถูกออกจากระบบ</div><button class="btn primary">${icon("check")} เปลี่ยนรหัสผ่าน</button></form></div>`;
+      <div class="field-hint">อุปกรณ์อื่นที่เข้าด้วยบัญชีนี้อยู่จะถูกออกจากระบบ</div><button class="btn primary">${icon("check")} เปลี่ยนรหัสผ่าน</button></form></div>`}`;
     bindPwEyes(c);
-    $("[data-f]", c).onsubmit = e => { e.preventDefault(); const f = formData(c); if (f.newPassword !== f.confirm) return toast("ยืนยันรหัสผ่านไม่ตรงกัน", "bad");
+    if (!$("[data-f]", c)) $("[data-pin]", c).onclick = async () => { if (await pinSetup({ token: tokenFor(S.bid), hasPin: S.binfo.me.hasPin })) { S.binfo.me.hasPin = true; this.render(c); } };
+    if ($("[data-pin]", c) && $("[data-f]", c)) $("[data-pin]", c).onclick = async () => { if (await pinSetup({ token: tokenFor(S.bid), hasPin: S.binfo.me.hasPin })) { S.binfo.me.hasPin = true; this.render(c); } };
+    if ($("[data-f]", c)) $("[data-f]", c).onsubmit = e => { e.preventDefault(); const f = formData(c); if (f.newPassword !== f.confirm) return toast("ยืนยันรหัสผ่านไม่ตรงกัน", "bad");
       withBtn($("button.primary", c), async () => { await api("POST", "/api/user/change-password", f, { token: tokenFor(S.bid) }); toast("เปลี่ยนรหัสผ่านแล้ว"); $("[data-f]", c).reset(); }).catch(() => {}); };
     return;
   }
@@ -2950,6 +3043,8 @@ function bindPosLang(root, redraw) { $$("[data-plang]", root).forEach(b => { b.o
 async function posBoot(force) { if (force || !S.posBoot || S.posBoot._bid !== S.bid) { S.posBoot = await bapi("GET", "/pos/boot"); S.posBoot._bid = S.bid; const fr = S.posBoot.config && S.posBoot.config.frame; if (fr && fr.url) { const im = new Image(); im.src = fr.url; S._frPre = im; } } return S.posBoot; }
 const posCats = boot => { const used = [...new Set(boot.menu.map(m => m.category || "อื่นๆ"))], order = boot.config.menuCats || []; return used.sort((a, b) => { const ia = order.indexOf(a), ib = order.indexOf(b); return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib) || a.localeCompare(b, "th"); }); };
 const posLineTotal = l => r2(l.price * l.qty + (l.addons || []).reduce((a, x) => a + x.price * x.qty, 0));
+// v3.9 ส่งรายละเอียดเต็มไปจอลูกค้า (แบบ/ขนาด · ท็อปปิ้ง · หมายเหตุ)
+const dispItems = () => S.posCart.map(l => ({ name: l.name, type: l.type || "", qty: l.qty, price: l.price, total: posLineTotal(l), note: l.note || "", addons: (l.addons || []).map(a => ({ name: a.name, qty: a.qty, price: a.price })) }));
 function posStopTimers() { if (S.posTimer) { clearInterval(S.posTimer); S.posTimer = null; } }
 
 /* ---------- QR + เทมเพลตชำระเงิน (กรอบ QR) ---------- */
@@ -3011,7 +3106,7 @@ BRANCH_PAGES.pos = { title: () => "POS ขายหน้าร้าน", nav: 
     if (same) same.qty += line.qty; else S.posCart.push({ ...line, key: Math.random().toString(36).slice(2) });
     drawGrid(); drawCart(); pushDisplay(); };
   const pushDisplay = debounce(() => { const tot = S.posCart.reduce((a, l) => a + posLineTotal(l), 0);
-    bapi("POST", "/pos/display", S.posCart.length ? { mode: "cart", amount: tot, items: S.posCart.map(l => ({ name: l.name + (l.type ? " (" + l.type + ")" : ""), qty: l.qty, total: posLineTotal(l) })) } : { mode: "idle" }).catch(() => {}); }, 400);
+    bapi("POST", "/pos/display", S.posCart.length ? { mode: "cart", amount: tot, items: dispItems() } : { mode: "idle" }).catch(() => {}); }, 400);
   const drawCart = () => {
     const tot = r2(S.posCart.reduce((a, l) => a + posLineTotal(l), 0)), n = S.posCart.reduce((a, l) => a + l.qty, 0);
     const html = `<div class="pc-head"><b>${PT("cart")}</b><span class="grow"></span>${S.posCart.length ? `<button class="btn sm ghost" data-pclear>${PT("clear")}</button>` : ""}<button class="btn sm ghost icon pc-x" data-pcx>${icon("x")}</button></div>
@@ -3063,7 +3158,7 @@ function posCheckout(boot, after) {
       <details class="pay-more"><summary>${PT("discount")} / ${PT("note")}</summary><div class="grid g2" style="margin-top:8px"><label class="field"><span>${PT("discount")}</span><input class="input num" data-pdisc inputmode="decimal" placeholder="0"></label><label class="field"><span>${PT("note")}</span><input class="input" data-pnote2></label></div></details></div>`,
     foot: `<button class="btn" data-close>${icon("x")}</button><button class="btn primary pay-ok" data-pok>${icon("check")} ${PT("confirmPaid")}</button>` });
   const el = m.el;
-  const oc = m.close; m.close = () => { oc(); bapi("POST", "/pos/display", { mode: "cart", amount: sub, items: S.posCart.map(l => ({ name: l.name, qty: l.qty, total: posLineTotal(l) })) }).catch(() => {}); };
+  const oc = m.close; m.close = () => { oc(); bapi("POST", "/pos/display", { mode: "cart", amount: sub, items: dispItems() }).catch(() => {}); };
   $$("[data-close],[data-x]", el).forEach(b => { b.onclick = () => m.close(); });
   const drawPanel = async () => {
     $("[data-ptot]", el).textContent = "฿" + fmt(total());
@@ -3087,7 +3182,7 @@ function posCheckout(boot, after) {
         <div class="pay-change"><span>${PT("change")}</span><b data-pchg>฿0.00</b></div></div>`;
       const inp = $("[data-pcash]", el), upd = () => { const v = num(inp.value); const ch = inp.value === "" ? 0 : v - t; $("[data-pchg]", el).textContent = ch < 0 ? PT("notEnough") : "฿" + fmt(ch); $("[data-pchg]", el).classList.toggle("neg", ch < 0); };
       inp.oninput = upd; $$("[data-pq]", el).forEach(b => { b.onclick = () => { inp.value = b.dataset.pq; upd(); }; }); setTimeout(() => inp.focus(), 50);
-      bapi("POST", "/pos/display", { mode: "cart", amount: t, items: S.posCart.map(l => ({ name: l.name, qty: l.qty, total: posLineTotal(l) })) }).catch(() => {});
+      bapi("POST", "/pos/display", { mode: "cart", amount: t, discount: r2(sub - t), items: dispItems() }).catch(() => {});
     } else {
       p.innerHTML = `<label class="field"><span>${PT("channel")}</span><select class="input" data-pch>${(others.length ? others : boot.channels).map(n => opt(n)).join("")}</select></label>`;
     }
@@ -3590,8 +3685,8 @@ BRANCH_PAGES.posreport = { title: () => "รายงานขาย POS", nav: 
 } };
 /* ---------- จอลูกค้า (ไม่ต้องล็อกอิน) ---------- */
 const DISP_L = {
-  th: { ready: "✅ เสร็จแล้ว รับได้เลย", wait: "⏳ กำลังทำ", scan: "สแกนเพื่อชำระเงิน", total: "รวม", thanks: "ขอบคุณครับ", yourQ: "เลขคิวของคุณ", change: "เงินทอน", conn: "กำลังเชื่อมต่อ…" },
-  en: { ready: "✅ Ready for pickup", wait: "⏳ Preparing", scan: "Scan to pay", total: "Total", thanks: "Thank you", yourQ: "Your queue number", change: "Change", conn: "Connecting…" },
+  th: { items: "รายการ", disc: "ส่วนลด", ready: "เสร็จแล้ว รับได้เลย", wait: "กำลังทำ", scan: "สแกนเพื่อชำระเงิน", total: "รวม", thanks: "ขอบคุณครับ", yourQ: "เลขคิวของคุณ", change: "เงินทอน", conn: "กำลังเชื่อมต่อ…" },
+  en: { items: "items", disc: "Discount", ready: "Ready for pickup", wait: "Preparing", scan: "Scan to pay", total: "Total", thanks: "Thank you", yourQ: "Your queue number", change: "Change", conn: "Connecting…" },
   my: { ready: "✅ ပြီးပါပြီ ယူနိုင်ပါပြီ", wait: "⏳ ချက်နေသည်", scan: "ငွေပေးရန် စကင်ဖတ်ပါ", total: "စုစုပေါင်း", thanks: "ကျေးဇူးတင်ပါတယ်", yourQ: "သင့်တန်းစီနံပါတ်", change: "ပြန်အမ်းငွေ", conn: "ချိတ်ဆက်နေသည်…" },
   lo: { ready: "✅ ແລ້ວ ຮັບໄດ້ເລີຍ", wait: "⏳ ກຳລັງເຮັດ", scan: "ສະແກນເພື່ອຈ່າຍເງິນ", total: "ລວມ", thanks: "ຂອບໃຈ", yourQ: "ເລກຄິວຂອງທ່ານ", change: "ເງິນທອນ", conn: "ກຳລັງເຊື່ອມຕໍ່…" } };
 // จอลูกค้า: ภาษาไทยอย่างเดียว เว้นแต่ลูกค้ากดเปลี่ยนภาษาเอง (กลับเป็นไทยเองหลังขายบิลถัดไป)
@@ -3605,10 +3700,16 @@ async function renderDisplay(key) {
     const board = `<div class="disp-board"><div class="db-col ready"><div class="db-h">${L("ready")}</div><div class="db-nums">${q.ready.map(n => `<span>${esc(n)}</span>`).join("") || `<em>—</em>`}</div></div>
       <div class="db-col wait"><div class="db-h">${L("wait")}</div><div class="db-nums">${q.waiting.map(n => `<span>${esc(n)}</span>`).join("") || `<em>—</em>`}</div></div></div>`;
     const head = `<div class="disp-head">${d.logo ? `<img src="${esc(d.logo)}">` : ""}<b>${esc(d.shop)}</b><div class="disp-lang">${[["th", "ไทย"], ["en", "EN"]].map(([k, l]) => `<button data-dl="${k}" class="${lang === k ? "on" : ""}">${l}</button>`).join("")}</div></div>`;
+    // ใบเสร็จ: รายการ + แบบ/ขนาด + ท็อปปิ้ง + หมายเหตุ
+    const slip = (items, amount, disc) => { items = items || []; const n = items.reduce((a, i) => a + Number(i.qty || 0), 0);
+      return `<div class="dsl"><div class="dsl-shop">${esc(d.shop)}</div><div class="dsl-meta">${items.length ? `${n} ${L("items")}` : ""}</div><div class="dsl-cut"></div>
+        <div class="dsl-list">${items.map(i => `<div class="dsl-it"><div class="dsl-r"><span class="dsl-q">${fmtQ(i.qty)}×</span><span class="dsl-n">${esc(i.name)}</span><span class="dsl-a">${fmt(i.price != null && (i.addons || []).length ? i.price * i.qty : i.total)}</span></div>
+          ${i.type ? `<div class="dsl-s"><span>${esc(i.type)}</span></div>` : ""}${(i.addons || []).map(a => `<div class="dsl-s"><span>+ ${esc(a.name)}${a.qty > 1 ? " ×" + fmtQ(a.qty) : ""}</span><span>${a.price ? fmt(a.price * a.qty) : ""}</span></div>`).join("")}${i.note ? `<div class="dsl-s dsl-note"><span>“${esc(i.note)}”</span></div>` : ""}</div>`).join("")}</div>
+        <div class="dsl-cut"></div>${disc ? `<div class="dsl-sum"><span>${L("disc")}</span><span>−${fmt(disc)}</span></div>` : ""}<div class="dsl-tot"><span>${L("total")}</span><b>฿${fmt(amount)}</b></div></div>`; };
     let main;
-    if (s.mode === "pay") main = `<div class="disp-pay"><div class="dp-t">${L("scan")}</div>${d.frame ? `<div class="dp-frame">${qrFramed(s.svg, d.frame)}</div>` : `<div class="dp-qr">${s.svg}</div>`}<div class="dp-amt">฿${fmt(s.amount)}</div></div>`;
-    else if (s.mode === "cart") main = `<div class="disp-cart"><div class="dc-list">${s.items.map(i => `<div class="dc-row"><span>${i.qty}× ${esc(i.name)}</span><b>${fmt(i.total)}</b></div>`).join("")}</div><div class="dc-tot"><span>${L("total")}</span><b>฿${fmt(s.amount)}</b></div></div>`;
-    else if (s.mode === "done") main = `<div class="disp-done"><div>${L("thanks")}</div><div class="dd-l">${L("yourQ")}</div><div class="dd-q">${esc(s.queueNo)}</div>${s.change != null ? `<div class="dd-c">${L("change")} ฿${fmt(s.change)}</div>` : ""}</div>`;
+    if (s.mode === "pay") main = `<div class="disp-pay2">${(s.items || []).length ? slip(s.items, s.amount, s.discount) : ""}<div class="disp-pay"><div class="dp-t">${L("scan")}</div>${d.frame ? `<div class="dp-frame">${qrFramed(s.svg, d.frame)}</div>` : `<div class="dp-qr">${s.svg}</div>`}<div class="dp-amt">฿${fmt(s.amount)}</div></div></div>`;
+    else if (s.mode === "cart") main = slip(s.items, s.amount, s.discount);
+    else if (s.mode === "done") main = `<div class="disp-done"><div class="dd-ok">✓</div><div class="dd-t">${L("thanks")}</div><div class="dd-l">${L("yourQ")}</div><div class="dd-q">${esc(s.queueNo)}</div>${s.change != null ? `<div class="dd-c">${L("change")} <b>฿${fmt(s.change)}</b></div>` : ""}</div>`;
     else main = "";
     $("[data-disp]").innerHTML = head + (main ? `<div class="disp-body"><div class="disp-main">${main}</div>${board}</div>` : `<div class="disp-body idle">${board}</div>`);
     $$("[data-dl]").forEach(b => { b.onclick = () => { lang = b.dataset.dl; draw(d); }; });
@@ -4204,7 +4305,7 @@ const ALERT_VIEW = {
     $$("[data-hd]", box).forEach(b => { b.onclick = () => withBtn(b, async () => { await bapi("POST", "/pos/help/" + b.dataset.hd + "/done"); toast("ปิดงานแล้ว"); re(); }).catch(() => {}); }); },
   lowStock: async (box, re) => { const its = (await bapi("GET", "/stock/items")).items.filter(i => i.active !== false && i.minQty > 0 && i.qty <= i.minQty && !i.noAlert);
     const sh = await bapi("GET", "/shopping").catch(() => ({ items: [] })); const inList = new Set(sh.items.filter(x => x.status === "open" && x.itemId).map(x => x.itemId));
-    box.innerHTML = its.length ? `<div class="muted small" style="margin-bottom:8px">เพิ่มเข้า “รายการที่จะซื้อ” ของสาขา หรือกดปิดแจ้งเตือนถ้าไม่ต้องเติมแล้ว</div>` + its.map(i => `<div class="al-card row wrap" style="gap:8px"><div class="grow"><b>${esc(i.name)}</b><div class="small muted">เหลือ <b class="neg">${fmtQ(i.qty)} ${esc(i.unit)}</b> · จุดสั่งซื้อ ${fmtQ(i.minQty)}</div></div>
+    box.innerHTML = its.length ? `<div class="muted small" style="margin-bottom:8px">เพิ่มเข้า “รายการที่จะซื้อ” ของสาขา หรือกดปิดแจ้งเตือนถ้าไม่ต้องเติมแล้ว</div>` + its.map(i => `<div class="al-card row wrap" style="gap:8px"><div class="grow"><b>${esc(i.name)}</b><div class="small muted">เหลือ <span class="neg">${qtyTxt(i, i.qty, 1)}</span> · จุดสั่งซื้อ ${qtyTxt(i, i.minQty)}</div></div>
       ${inList.has(i.id) ? `<span class="chip good plain">อยู่ในรายการที่จะซื้อแล้ว</span>` : `<button class="btn sm primary" data-lsadd="${i.id}">+ รายการที่จะซื้อ</button>`}<button class="btn sm ghost" data-lsoff="${i.id}">ปิดแจ้งเตือน</button></div>`).join("") : emptyBox("ไม่มีสินค้าใกล้หมดแล้ว 👍", "check");
     $$("[data-lsadd]", box).forEach(b => { b.onclick = () => withBtn(b, async () => { await bapi("POST", "/shopping", { itemId: b.dataset.lsadd }); toast("เพิ่มในรายการที่จะซื้อแล้ว"); re(); }).catch(() => {}); });
     $$("[data-lsoff]", box).forEach(b => { b.onclick = () => withBtn(b, async () => { await bapi("PUT", "/stock/items/" + b.dataset.lsoff + "/alert", { off: true }); toast("ปิดแจ้งเตือนแล้ว (จะแจ้งใหม่เมื่อเติมของ)"); re(); }).catch(() => {}); }); },
@@ -4516,7 +4617,7 @@ ADMIN_PAGES.users = { title: "ผู้ใช้งาน & สิทธิ์",
       <td class="small" style="max-width:300px">${esc(permSummary(u))}</td><td class="small">${[u.approveStock && "สต็อก", u.approveLeave && "การลา", u.approveAdvance && "เบิกเงิน"].filter(Boolean).map(x => `<span class="chip good plain">${x}</span>`).join(" ") || "-"}</td>
       <td>${!u.active ? `<span class="chip">ปิดใช้งาน</span>` : u.mustChange ? `<span class="chip warn">รอเปลี่ยนรหัส</span>` : `<span class="chip good">ใช้งาน</span>`}</td><td class="small">${thDateTime(u.lastLoginAt)}</td><td>${icon("edit")}</td></tr>`).join("")}</tbody></table>`
       : emptyBox("ยังไม่มีผู้ใช้ — กด “เพิ่มผู้ใช้” เพื่อสร้างบัญชีให้พนักงาน", "userKey")}</div></div>
-    <div class="info-box" style="margin-top:14px">รหัสผ่านสาขาเดิมยังใช้ได้ตามปกติ: ที่หน้าเข้าสาขา <b>เว้นชื่อผู้ใช้ว่าง</b> แล้วใส่รหัสสาขา = ผู้จัดการสาขา (สิทธิ์เต็มเฉพาะสาขานั้น)</div>`;
+    <div class="info-box" style="margin-top:14px">ตั้งแต่เวอร์ชัน 3.9.1 พนักงานเข้าสาขาด้วย <b>ชื่อพนักงาน + PIN</b> — เปิดสิทธิ์และเลือกเมนูที่ใช้ได้ที่เมนู <b>พนักงาน</b> ของแต่ละสาขา (แก้ไขพนักงาน → สิทธิ์เข้าใช้ระบบ) · บัญชีในหน้านี้เป็นแบบเดิม ไม่ได้แสดงที่หน้าเข้าสาขาแล้ว</div>`;
   $("[data-new]", c).onclick = () => userModal(null, menus, branches, () => self.render(c));
   $$("tr[data-id]", c).forEach(tr => { tr.onclick = () => userModal(users.find(u => u.id === tr.dataset.id), menus, branches, () => self.render(c)); });
 } };
@@ -4552,7 +4653,8 @@ function userModal(u, menus, branches, after) {
       perms, approveStock: !!f.approveStock, approveLeave: !!f.approveLeave, approveAdvance: !!f.approveAdvance, note: f.note };
     if (isNew) await api("POST", "/api/admin/users", body); else { delete body.password; await api("PUT", "/api/admin/users/" + u.id, body); }
     toast(isNew ? "สร้างผู้ใช้ " + body.username + " แล้ว — แจ้งรหัสชั่วคราวให้พนักงาน" : "บันทึกแล้ว"); m.close(); after(); }).catch(() => {});
-  const rs = $("[data-reset]", m.el); if (rs) rs.onclick = () => { const x = openModal({ title: "รีเซ็ตรหัส · " + esc(u.username), body: `<label class="field"><span>รหัสผ่านชั่วคราวใหม่</span>${pwInput("password", "", "new-password")}</label><div class="field-hint">ผู้ใช้จะถูกออกจากระบบ และต้องเปลี่ยนรหัสเมื่อเข้าครั้งถัดไป</div>`, foot: `<button class="btn" data-close>ยกเลิก</button><button class="btn primary" data-ok>บันทึก</button>` });
+  const cp = $("[data-clrpin]", m.el); if (cp) cp.onclick = async e => { e.preventDefault(); if (!await confirmBox("ลบ PIN ของ " + u.username + "?\nผู้ใช้ต้องเข้าด้วยรหัสผ่าน แล้วตั้ง PIN ใหม่", { okText: "ลบ PIN" })) return; await api("PUT", "/api/admin/users/" + u.id, { clearPin: true }); toast("ลบ PIN แล้ว"); m.close(); after(); };
+  const rs = $("[data-reset]", m.el); if (rs) rs.onclick = e => { if (e) e.preventDefault(); const x = openModal({ title: "รีเซ็ตรหัส · " + esc(u.username), body: `<label class="field"><span>รหัสผ่านชั่วคราวใหม่</span>${pwInput("password", "", "new-password")}</label><div class="field-hint">ผู้ใช้จะถูกออกจากระบบ และต้องเปลี่ยนรหัสเมื่อเข้าครั้งถัดไป</div>`, foot: `<button class="btn" data-close>ยกเลิก</button><button class="btn primary" data-ok>บันทึก</button>` });
     bindPwEyes(x.el); const ok = $("[data-ok]", x.el); ok.onclick = () => withBtn(ok, async () => { await api("PUT", "/api/admin/users/" + u.id, { password: $("[name=password]", x.el).value }); x.close(); toast("รีเซ็ตรหัสแล้ว"); }).catch(() => {}); };
   const tg = $("[data-tog]", m.el); if (tg) tg.onclick = async () => { await api("PUT", "/api/admin/users/" + u.id, { active: !u.active }); m.close(); toast("อัปเดตสถานะแล้ว"); after(); };
   const dl = $("[data-del]", m.el); if (dl) dl.onclick = async () => { if (!await confirmBox("ลบผู้ใช้ " + u.username + "?\nประวัติใน Log ยังอยู่", { danger: true, okText: "ลบ" })) return; await api("DELETE", "/api/admin/users/" + u.id); m.close(); toast("ลบแล้ว"); after(); };
