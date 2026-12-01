@@ -633,10 +633,10 @@ BRANCH_PAGES.dashboard = { title: () => "ภาพรวม", async render(c) {
     <tr><td>รายรับ</td><td class="num">${fmt(t.income)}</td></tr><tr><td>หัก รายจ่าย</td><td class="num">(${fmt(t.expense)})</td></tr>
     <tr class="bold"><td>รับ − จ่าย</td><td class="num">${fmt(t.cashNet)}</td></tr>
     <tr><td>บวก สต็อกปลายงวด (อนุมัติแล้ว)</td><td class="num">${fmt(t.stockEnd)}</td></tr><tr><td>หัก สต็อกต้นงวด</td><td class="num">(${fmt(t.stockBegin)})</td></tr>
-    ${t.stockOther ? `<tr><td>หัก ของที่รับเข้าเองไม่ผ่านรายจ่าย <div class="muted small">ยอดยกมา / รับโยกจากสาขาอื่น — ไม่ใช่กำไร</div></td><td class="num">(${fmt(t.stockOther)})</td></tr>` : ""}
+    ${t.stockOther ? `<tr><td>หัก ของที่รับโยกจากสาขาอื่น <div class="muted small">ต้นทุนอยู่ที่สาขาต้นทาง — ไม่ใช่กำไรของสาขานี้</div></td><td class="num">(${fmt(t.stockOther)})</td></tr>` : ""}
     <tr class="bold"><td>ปรับสต็อก</td><td class="num">${t.stockAdj >= 0 ? "+" : ""}${fmt(t.stockAdj)}</td></tr>
     <tr class="bold" style="font-size:16px"><td>กำไร (ขาดทุน) สุทธิ</td><td class="num ${t.net < 0 ? "neg" : "pos"}">${fmt(t.net)}</td></tr></tbody></table>
-    <div class="info-box" style="margin-top:12px">ซื้อวัตถุดิบมาแล้วยังไม่ได้ใช้ ยังไม่ใช่ต้นทุน — ระบบจึงบวกของที่เหลือในสต็อกกลับเข้ากำไร · นับเฉพาะรายการสต็อกที่ <b>อนุมัติแล้ว</b>${t.stockPending ? ` · ตอนนี้มีรายการรออนุมัติ <b>${t.stockPending}</b> รายการ (ยังไม่นับ)` : ""}</div>`, foot: `<button class="btn primary" data-close>เข้าใจแล้ว</button>` }); };
+    <div class="info-box" style="margin-top:12px">ซื้อวัตถุดิบมาแล้วยังไม่ได้ใช้ ยังไม่ใช่ต้นทุน — ระบบจึงบวกของที่เหลือในสต็อกกลับเข้ากำไร · ของที่คีย์รับเข้าเอง/ยอดยกมา ถือว่าลงรายจ่ายไว้แล้ว (ไม่หักซ้ำ) · นับเฉพาะรายการสต็อกที่ <b>อนุมัติแล้ว</b>${t.stockPending ? ` · ตอนนี้มีรายการรออนุมัติ <b>${t.stockPending}</b> รายการ (ยังไม่นับ)` : ""}</div>`, foot: `<button class="btn primary" data-close>เข้าใจแล้ว</button>` }); };
 } };
 
 // เงินเข้า-ออกแต่ละบัญชี: ยอดต้นงวด + รับเข้า − จ่ายออก = คงเหลือ
@@ -803,7 +803,7 @@ function openStockPicker(line) {
       let list = q ? all.filter(i => (i.name + " " + (i.sku || "") + " " + (i.category || "")).toLowerCase().includes(q)) : all;
       if (q && !list.length) list = all; // ไม่เจอ → แสดงทั้งหมดให้เลือก
       $("[data-splist]", m.el).innerHTML = all.length ? list.slice(0, 80).map(i => `<button type="button" class="sp-item ${i.id === line.stockItemId ? "on" : ""}" data-sp="${i.id}">${ph(i)}
-        <span class="sp-t"><b>${esc(i.name)}</b><span class="muted small">${esc(i.category || "ไม่มีหมวด")} · เหลือ ${qtyTxt(i, i.qty)}${i.avgCost ? " · ทุนเฉลี่ย " + fmt(i.avgCost) : ""}</span></span><span class="sp-go">เลือก</span></button>`).join("")
+        <span class="sp-t"><b>${esc(i.name)}</b><span class="muted small">${esc(i.category || "ไม่มีหมวด")} · เหลือ ${qtyTxt(i, i.qty)}${i.avgCost ? " · ทุน/หน่วย " + fmt(i.avgCost) : ""}</span></span><span class="sp-go">เลือก</span></button>`).join("")
         + (q && !all.some(i => i.name.toLowerCase().includes(q)) ? `<div class="muted small" style="padding:6px 2px">ไม่พบ “${esc(q)}” — แสดงสินค้าทั้งหมด หรือสร้างใหม่ด้านล่าง</div>` : "")
         : `<div class="muted" style="padding:10px 2px">ยังไม่มีสินค้าในสต็อกเลย</div>`;
       $$("[data-sp]", m.el).forEach(b => { b.onclick = () => { fin(S.stockItems.find(x => x.id === b.dataset.sp)); oc(); }; });
@@ -1395,7 +1395,7 @@ async function stockQuick(c, st, self) {
     const m = openModal({ title: (mode === "out" ? "ยืนยันเบิกของ " : mode === "in" ? "ยืนยันรับเข้า " : mode === "xfer" ? "โยกของไปสาขาอื่น " : "ยืนยันของเสีย ") + ids.length + " รายการ", body: `${mode === "xfer" ? `<label class="field" style="margin-bottom:12px"><span>ไปสาขา <em>*</em></span><select class="input" name="to"><option value="">กำลังโหลด…</option></select></label>` : ""}<div class="q-confirm">${rows}</div>
       ${mode === "in" ? `<div class="cf-total">รวมมูลค่า <b>${baht(totalIn())}</b></div>` : ""}
       <div class="grid g2" style="margin-top:12px"><label class="field"><span>วันที่</span><input type="date" class="input" name="date" value="${today()}"></label><label class="field"><span>หมายเหตุ (ไม่บังคับ)</span><input class="input" name="note" placeholder="${mode === "out" ? "เช่น ใช้ทำอาหารกะเช้า" : mode === "in" ? "เช่น ซื้อจากแม็คโคร" : "เช่น เน่าเสีย หมดอายุ"}"></label></div>
-      <div class="info-box" style="margin-top:12px">${mode === "out" ? "การเบิกจะตัดสต็อกทันที ไม่ต้องรออนุมัติ · แก้ไข/ลบการเบิกของตัวเองได้ภายในวันนี้" : mode === "in" ? "รับเข้าสต็อกทันที ต้นทุนเฉลี่ยจะคำนวณใหม่ให้" : mode === "xfer" ? "สาขานี้ตัดสต็อกทันที (ต้นทุนเฉลี่ยตามสาขานี้) · สาขาปลายทางต้องกดอนุมัติจึงจะเข้าสต็อก · ถ้าไม่อนุมัติ ของคืนให้สาขานี้อัตโนมัติ · ถ้าปลายทางยังไม่มีสินค้านี้ ระบบสร้างให้" : boss ? "ตัดสต็อกทันที" : "ส่งให้ผู้จัดการอนุมัติก่อน จึงจะตัดสต็อก"}</div>`,
+      <div class="info-box" style="margin-top:12px">${mode === "out" ? "การเบิกจะตัดสต็อกทันที ไม่ต้องรออนุมัติ · แก้ไข/ลบการเบิกของตัวเองได้ภายในวันนี้" : mode === "in" ? "รับเข้าสต็อกทันที ต้นทุนแบบ FIFO จะคำนวณใหม่ให้" : mode === "xfer" ? "สาขานี้ตัดสต็อกทันที (ต้นทุน FIFO ตามสาขานี้) · สาขาปลายทางต้องกดอนุมัติจึงจะเข้าสต็อก · ถ้าไม่อนุมัติ ของคืนให้สาขานี้อัตโนมัติ · ถ้าปลายทางยังไม่มีสินค้านี้ ระบบสร้างให้" : boss ? "ตัดสต็อกทันที" : "ส่งให้ผู้จัดการอนุมัติก่อน จึงจะตัดสต็อก"}</div>`,
       foot: `<button class="btn" data-close>กลับไปแก้</button><button class="btn primary" data-ok>${icon("check")} ยืนยัน${M.btn}</button>` });
     if (mode === "xfer") bapi("GET", "/stock/transfer/targets").then(t => { const sel = $("[name=to]", m.el); if (!sel) return;
       sel.innerHTML = `<option value="">— เลือกสาขา —</option>` + t.branches.map(b => opt(b.id, b.name, st.xferTo === b.id)).join(""); sel.onchange = () => { st.xferTo = sel.value; }; }).catch(e => toast(e.message, "bad"));
@@ -1508,7 +1508,7 @@ async function stockShop(c, st, self) {
     const ids = Object.keys(st.sel), tot = ids.reduce((a, id) => a + num(st.sel[id]) * estOf(findO(id)), 0);
     const m = openModal({ title: (boss ? "สร้างใบสั่งซื้อ " : "ยืนยันส่งขออนุมัติซื้อ ") + ids.length + " รายการ", body: `<div class="q-confirm">${ids.map(id => { const x = findO(id), e = estOf(x);
         return `<div class="cf-row"><div class="grow"><div class="bold">${esc(x.name)}</div><div class="small muted">${esc(catOf(x))}${(st.note[id] || "").trim() ? ` · 📝 ${esc(st.note[id].trim())}` : ""}</div></div><div class="cf-q"><b>${fmtQ(st.sel[id])}</b> ${esc(unitOfSel(x))}${e ? `<div class="small muted">≈ ${fmt(st.sel[id] * e)}</div>` : ""}</div></div>`; }).join("")}</div>
-      ${tot ? `<div class="cf-total">ประมาณการ <b>${baht(tot)}</b> <span class="muted small">(จากต้นทุนเฉลี่ย)</span></div>` : ""}
+      ${tot ? `<div class="cf-total">ประมาณการ <b>${baht(tot)}</b> <span class="muted small">(จากต้นทุนสต็อก)</span></div>` : ""}
       <label class="field" style="margin-top:12px"><span>หมายเหตุ (ไม่บังคับ)</span><input class="input" name="note" placeholder="เช่น ด่วน ใช้พรุ่งนี้เช้า"></label>
       <div class="field" style="margin-top:10px"><span style="display:block;font-size:13px;color:var(--text-2);margin-bottom:5px;font-weight:500">แนบรูป (ไม่บังคับ) เช่น รูปของที่ต้องการ / ใบเสนอราคา</span><div data-ph></div></div>
       <div class="info-box" style="margin-top:12px">${boss ? "ใบสั่งซื้อจะอนุมัติทันที พิมพ์ PO ได้เลย · ซื้อมาแล้วกด “ติ๊กของที่ซื้อแล้ว” เพื่อรับเข้าสต็อก" : "ส่งให้ผู้จัดการอนุมัติ — ระหว่างรอ พิมพ์ใบขอซื้อ (PO) ได้"}</div>`,
@@ -1560,7 +1560,7 @@ function printPO(p, direct) {
     ${sp && p.total ? `<tfoot><tr><td colspan="5" class="num">รวมประมาณการ</td><td class="num">${fmt(p.total)}</td><td></td></tr></tfoot>` : ""}</table>
     <div class="po-sum">รวม <b>${ok.length}</b> รายการ</div>
     ${no.length ? `<div class="po-rej"><b>รายการที่ไม่อนุมัติ:</b> ${no.map(l => `${esc(l.name)} ${fmtQ(l.qty)} ${esc(l.unit || "")} (${esc(l.reason || "")})`).join(" · ")}</div>` : ""}
-    ${sp ? `<p class="small" style="color:#7b8597;margin:8px 0 0">* ราคาประมาณจากต้นทุนเฉลี่ยในสต็อก ราคาจริงบันทึกตอนรับของ</p>` : ""}
+    ${sp ? `<p class="small" style="color:#7b8597;margin:8px 0 0">* ราคาประมาณจากต้นทุนในสต็อก ราคาจริงบันทึกตอนรับของ</p>` : ""}
     <div class="sig"><div>ผู้ขอซื้อ<br><small>${esc(p.createdBy)}</small></div><div>ผู้อนุมัติ<br><small>${p.status !== "pending" && p.status !== "rejected" ? esc(p.approvedBy) : ""}</small></div><div>ผู้รับของ<br><small>&nbsp;</small></div></div>`;
     printHTML(p.poNo, html, PO_PRINT_CSS); };
   if (direct) return go();
@@ -1653,7 +1653,7 @@ function shopBuyModal(x, it, after) {
   const isStock = !!it;
   const defU = isStock ? (x.unit && unitsOf(it).some(u => u.n === x.unit) ? x.unit : it.unit) : (x.unit || "");
   const m = openModal({ title: "ซื้อแล้ว · " + esc(x.name), body: `
-    ${isStock ? `<div class="muted small" style="margin-bottom:10px">คงเหลือในสต็อก ${qtyTxt(it, it.qty)}${unitsHint(it) ? " · " + esc(unitsHint(it)) : ""}${it.avgCost ? " · ทุนเฉลี่ย " + fmt(it.avgCost) + " / " + esc(it.unit) : ""}</div>` : `<div class="muted small" style="margin-bottom:10px">ของนี้ไม่ได้อยู่ในสต็อก — จะติ๊กว่าซื้อแล้วอย่างเดียว (จำนวน/ราคาไม่บังคับ)</div>`}
+    ${isStock ? `<div class="muted small" style="margin-bottom:10px">คงเหลือในสต็อก ${qtyTxt(it, it.qty)}${unitsHint(it) ? " · " + esc(unitsHint(it)) : ""}${it.avgCost ? " · ทุน/หน่วย " + fmt(it.avgCost) + " / " + esc(it.unit) : ""}</div>` : `<div class="muted small" style="margin-bottom:10px">ของนี้ไม่ได้อยู่ในสต็อก — จะติ๊กว่าซื้อแล้วอย่างเดียว (จำนวน/ราคาไม่บังคับ)</div>`}
     <div class="grid g2"><div class="field"><span style="display:block;font-size:13px;color:var(--text-2);margin-bottom:5px;font-weight:500">จำนวนที่ซื้อ ${isStock ? "<em>*</em>" : ""}</span><div class="row" style="gap:6px"><input class="input num grow" name="qty" inputmode="decimal" value="${x.qty || ""}" placeholder="0">${isStock ? unitSel(it, defU, 'name="unit" style="width:auto"') : `<input class="input" name="unit" style="width:90px" value="${esc(defU)}" placeholder="หน่วย">`}</div></div>
       <label class="field"><span>ราคาต่อ <span data-pu>${esc(defU || "หน่วย")}</span> (บาท)</span><input class="input num" name="price" inputmode="decimal" placeholder="${isStock ? fmt(it.avgCost * ufOf(it, defU)) : "0.00"}"></label></div>
     <div class="info-box" style="margin-top:10px" data-sum></div>
@@ -1761,7 +1761,7 @@ BRANCH_PAGES.stock = { title: () => "สต็อกสินค้า", state: 
   const st = this.state, self = this;
   const ed = canEdit("stock"), boss = approver("stock");
   if (!boss && (st.tab === "items" || st.tab === "moves")) st.tab = "quick";
-  c.innerHTML = `<div class="page-head stock-head"><div class="grow"><h2>สต็อกสินค้า / วัตถุดิบ</h2><div class="muted small hide-m">ต้นทุนคิดแบบถัวเฉลี่ยถ่วงน้ำหนัก · ซื้อผ่านเอกสารรายจ่ายที่ “ผูกสต็อก” จะรับเข้าสต็อกให้อัตโนมัติ</div></div></div>
+  c.innerHTML = `<div class="page-head stock-head"><div class="grow"><h2>สต็อกสินค้า / วัตถุดิบ</h2><div class="muted small hide-m">ต้นทุนคิดแบบ FIFO (เข้าก่อน-ออกก่อน) · ซื้อผ่านเอกสารรายจ่ายที่ “ผูกสต็อก” จะรับเข้าสต็อกให้อัตโนมัติ</div></div></div>
     <div class="tabs"><button data-tab="quick" class="${st.tab === "quick" ? "on" : ""}">${ed ? (boss ? "เบิก / รับเข้า" : "เบิกของ") : "สินค้า"}</button><button data-tab="shop" class="${st.tab === "shop" ? "on" : ""}">${icon("check", "").replace("<svg", '<svg style="width:14px;height:14px;vertical-align:-2px"')} รายการที่จะซื้อ</button><button data-tab="usage" class="${st.tab === "usage" ? "on" : ""}">สรุปเบิกรายวัน</button>${boss ? `<button data-tab="items" class="${st.tab === "items" ? "on" : ""}">ตารางคงเหลือ</button><button data-tab="moves" class="${st.tab === "moves" ? "on" : ""}">ประวัติความเคลื่อนไหว</button>` : ""}</div><div data-body></div>`;
   $$("[data-tab]", c).forEach(b => { b.onclick = () => { st.tab = b.dataset.tab; self.render(c); }; });
   if (st.tab === "quick") return stockQuick(c, st, self);
@@ -1778,7 +1778,7 @@ BRANCH_PAGES.stock = { title: () => "สต็อกสินค้า", state: 
         <select class="input" style="width:200px" data-cat><option value="">ทุกหมวด</option>${cats.map(n => opt(n, n, n === st.cat)).join("")}</select><label class="check"><input type="checkbox" data-low ${st.low ? "checked" : ""}> เฉพาะใกล้หมด</label><div class="grow"></div><button class="btn sm" data-csv>${icon("download")} CSV</button></div><div class="tbl-wrap" data-tbl></div></div>`;
     const draw = () => {
       const q = st.q.toLowerCase(); const rows = items.filter(i => (!q || (i.name + " " + i.sku).toLowerCase().includes(q)) && (!st.cat || i.category === st.cat) && (!st.low || (i.low && i.active)));
-      $("[data-tbl]", c).innerHTML = rows.length ? `<table class="tbl"><thead><tr><th>สินค้า</th><th>หมวด</th><th class="num">คงเหลือ</th><th class="num">จุดสั่งซื้อ</th><th class="num">ต้นทุนเฉลี่ย/หน่วย</th><th class="num">มูลค่า</th><th>สถานะ</th></tr></thead><tbody>
+      $("[data-tbl]", c).innerHTML = rows.length ? `<table class="tbl"><thead><tr><th>สินค้า</th><th>หมวด</th><th class="num">คงเหลือ</th><th class="num">จุดสั่งซื้อ</th><th class="num">ต้นทุน/หน่วย (FIFO)</th><th class="num">มูลค่า</th><th>สถานะ</th></tr></thead><tbody>
         ${rows.map(i => `<tr class="click" data-id="${i.id}" style="${i.active ? "" : "opacity:.55"}"><td><div class="d-cell">${i.photoV ? `<span class="rthumb" style="background-image:url('${stockPhoto(i)}')"></span>` : ""}<div><div class="bold">${esc(i.name)}</div>${i.sku ? `<div class="muted small">${esc(i.sku)}</div>` : ""}</div></div></td><td class="small">${esc(i.category || "-")}</td>
           <td class="num bold">${qtyTxt(i, i.qty)}</td><td class="num muted">${i.minQty ? qtyTxt(i, i.minQty) : "-"}</td><td class="num">${fmt(i.avgCost)}</td><td class="num">${fmt(i.value)}</td>
           <td>${!i.active ? `<span class="chip">ปิดใช้งาน</span>` : i.qty <= 0 ? `<span class="chip bad">หมด</span>` : i.low ? `<span class="chip warn">ใกล้หมด</span>` : `<span class="chip good">ปกติ</span>`}${i.pending ? ` <span class="chip warn plain">รออนุมัติ ${i.pending}</span>` : ""}</td></tr>`).join("")}</tbody>
@@ -1788,7 +1788,7 @@ BRANCH_PAGES.stock = { title: () => "สต็อกสินค้า", state: 
     $("[data-q]", c).oninput = debounce(e => { st.q = e.target.value; draw(); }, 200);
     $("[data-cat]", c).onchange = e => { st.cat = e.target.value; draw(); };
     $("[data-low]", c).onchange = e => { st.low = e.target.checked; draw(); };
-    $("[data-csv]", c).onclick = () => downloadCSV("stock-" + today() + ".csv", [["รหัส", "สินค้า", "หมวด", "คงเหลือ", "หน่วย", "จุดสั่งซื้อ", "ต้นทุนเฉลี่ย", "มูลค่า", "สถานะ"], ...items.map(i => [i.sku, i.name, i.category, i.qty, i.unit, i.minQty, i.avgCost, i.value, i.active ? (i.low ? "ใกล้หมด" : "ปกติ") : "ปิดใช้งาน"])]);
+    $("[data-csv]", c).onclick = () => downloadCSV("stock-" + today() + ".csv", [["รหัส", "สินค้า", "หมวด", "คงเหลือ", "หน่วย", "จุดสั่งซื้อ", "ต้นทุน/หน่วย (FIFO)", "มูลค่า", "สถานะ"], ...items.map(i => [i.sku, i.name, i.category, i.qty, i.unit, i.minQty, i.avgCost, i.value, i.active ? (i.low ? "ใกล้หมด" : "ปกติ") : "ปิดใช้งาน"])]);
     draw();
   } else {
     body.innerHTML = `<div class="card"><div class="toolbar">${rangeBar()}<select class="input" style="width:170px" data-kind><option value="">ทุกประเภท</option>${Object.keys(MOVE).map(k => opt(k, MOVE[k].th, k === st.kind)).join("")}</select>
@@ -1970,7 +1970,7 @@ function stockItemModal(item, after) {
 async function stockItemDetail(id, after) {
   const it = (S.stockItems || await loadStockItems()).find(x => x.id === id); if (!it) return;
   const mv = (await bapi("GET", "/stock/moves?from=2000-01-01&to=2100-12-31&itemId=" + id)).moves;
-  const m = openModal({ title: esc(it.name), size: "xl", body: `${it.photoV ? `<div class="detail-ph" data-dph style="background-image:url('${stockPhoto(it)}')"></div>` : ""}<div class="pay-grid" style="margin-bottom:16px"><div class="mini-kpi"><div class="l">คงเหลือ</div><div class="v">${qtyTxt(it, it.qty)}</div></div><div class="mini-kpi"><div class="l">ต้นทุนเฉลี่ย/หน่วย</div><div class="v">${baht(it.avgCost)}</div></div>
+  const m = openModal({ title: esc(it.name), size: "xl", body: `${it.photoV ? `<div class="detail-ph" data-dph style="background-image:url('${stockPhoto(it)}')"></div>` : ""}<div class="pay-grid" style="margin-bottom:16px"><div class="mini-kpi"><div class="l">คงเหลือ</div><div class="v">${qtyTxt(it, it.qty)}</div></div><div class="mini-kpi"><div class="l">ต้นทุน/หน่วย (FIFO)</div><div class="v">${baht(it.avgCost)}</div></div>
       <div class="mini-kpi"><div class="l">มูลค่าคงเหลือ</div><div class="v">${baht(it.value)}</div></div><div class="mini-kpi"><div class="l">จุดสั่งซื้อ</div><div class="v">${it.minQty ? qtyTxt(it, it.minQty) : "-"}</div></div></div>
     ${unitsHint(it) ? `<div class="info-box" style="margin-bottom:12px">หน่วยอื่น: ${esc(unitsHint(it))} — รับเข้า/เบิกเป็นหน่วยเหล่านี้ได้ ระบบแปลงเป็น ${esc(it.unit)} ให้</div>` : ""}
     <div class="section-t">บัตรสต็อก (Stock Card)</div><div class="card tbl-wrap" data-mv>${movesTable(mv, false)}</div>`,
@@ -2661,7 +2661,7 @@ BRANCH_PAGES.statements = { title: () => "งบการเงิน", state: {
     html = `<table class="tbl fs"><tbody>
       ${L("รายได้จากการขาย", null, { bold: true })}${lines(p.sales.lines)}${L("รวมรายได้จากการขาย", p.sales.total, { cls: "subtot" })}
       ${L("ต้นทุนขาย", null, { bold: true })}${p.useInventory ? L("สินค้าคงเหลือต้นงวด", p.cogs.beginInventory, { indent: true }) : ""}
-      ${lines(p.cogs.purchaseLines.map(x => ({ ...x, name: "ซื้อ: " + x.name })))}${p.useInventory && p.cogs.otherIn ? L("สินค้ารับเข้าที่ไม่ผ่านการซื้อ (ยอดยกมา / รับเข้าเอง)", p.cogs.otherIn, { indent: true }) : ""}
+      ${lines(p.cogs.purchaseLines.map(x => ({ ...x, name: "ซื้อ: " + x.name })))}${p.useInventory && p.cogs.otherIn ? L("สินค้ารับโยกจากสาขาอื่น", p.cogs.otherIn, { indent: true }) : ""}
       ${p.useInventory ? L("หัก สินค้าคงเหลือปลายงวด", -p.cogs.endInventory, { indent: true, paren: true }) : ""}${L("รวมต้นทุนขาย", p.cogs.total, { cls: "subtot" })}
       ${L("กำไรขั้นต้น", p.grossProfit, { bold: true, cls: "tot" })}<tr><td class="muted small" style="padding-left:30px">อัตรากำไรขั้นต้น</td><td class="num muted small">${p.grossMargin}%</td></tr>
       ${sec("ค่าใช้จ่ายในการขาย", p.selling)}${sec("ค่าใช้จ่ายพนักงาน", p.staff)}${sec("ค่าใช้จ่ายบริหาร", p.admin)}
