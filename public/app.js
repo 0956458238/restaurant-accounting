@@ -388,28 +388,93 @@ async function renderLanding() {
   app.innerHTML = `<div class="landing"><div class="landing-inner">
     <div class="landing-head"><div class="brand"><div class="brand-logo">${c.logo ? `<img src="${esc(c.logo)}" alt="">` : esc(initials(c.name))}</div><div><div class="bold" style="font-size:16px">${esc(c.name)}</div><div class="muted small">ระบบบัญชีร้านอาหาร</div></div></div>
       <a class="btn" href="#/admin">${icon("shield")} ผู้ดูแลระบบ (Admin)</a></div>
-    <h1>เลือกสาขาเพื่อเข้าสู่ระบบบัญชี</h1><p class="lead">แต่ละสาขามีบัญชี สต็อก และเงินเดือนแยกกัน — เข้าด้วยชื่อผู้ใช้ของคุณ หรือรหัสผ่านสาขา (ผู้จัดการ)</p>
+    <h1>เลือกสาขาเพื่อเข้าสู่ระบบบัญชี</h1><p class="lead">แต่ละสาขามีบัญชี สต็อก และเงินเดือนแยกกัน — แตะสาขา เลือกชื่อของคุณ แล้วกดรหัส PIN</p>
     ${grouped ? grouped : cards ? `<div class="branch-grid">${cards}</div>` : `<div class="empty-hero">${icon("building")}<h3 style="margin:8px 0 4px">ยังไม่มีสาขา</h3><div>เข้าสู่ระบบผู้ดูแล (Admin) เพื่อสร้างสาขาแรกของร้าน</div><div style="margin-top:16px"><a class="btn primary" href="#/admin">${icon("shield")} ไปหน้าผู้ดูแลระบบ</a></div></div>`}
     <div class="footer-note">ข้อมูลทุกสาขาเข้ารหัสผ่าน · รหัสผ่านถูกเก็บแบบเข้ารหัสทางเดียว (scrypt) · เวอร์ชัน ${esc(S.info.build)}</div></div></div>`;
   $$("[data-b]").forEach(btn => { btn.onclick = () => { const b = S.info.branches.find(x => x.id === btn.dataset.b); if (S.branchTokens[b.id]) go("#/b/" + b.id + "/home"); else branchLogin(b); }; });
 }
+/* ===== v3.9 แป้นตัวเลขบนจอ (ไม่เด้งคีย์บอร์ด) ===== */
+function pinPad(box, { maxLen = 6, minLen = 4, hint = "", onSubmit, autoLen = 0 }) {
+  let v = "", busy = false;
+  box.innerHTML = `<div class="pp"><div class="pp-dots" data-dots></div><div class="pp-msg" data-msg>${hint}</div>
+    <div class="pp-keys">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `<button type="button" data-k="${n}">${n}</button>`).join("")}<button type="button" class="pp-fn" data-k="del" aria-label="ลบ">⌫</button><button type="button" data-k="0">0</button><button type="button" class="pp-ok" data-k="ok" aria-label="ตกลง">${icon("check")}</button></div></div>`;
+  const dots = () => { const n = Math.max(maxLen > 8 ? Math.max(v.length, 4) : maxLen, v.length);
+    $("[data-dots]", box).innerHTML = Array.from({ length: n }, (_, k) => `<i class="${k < v.length ? "on" : ""}"></i>`).join(""); $("[data-k=ok]", box).disabled = v.length < minLen || busy; };
+  const err = msg => { $("[data-msg]", box).innerHTML = `<span class="neg">${esc(msg)}</span>`; const d = $("[data-dots]", box); d.classList.remove("shake"); void d.offsetWidth; d.classList.add("shake"); v = ""; dots(); };
+  const submit = async () => { if (busy || v.length < minLen) return; busy = true; dots(); box.classList.add("busy");
+    try { await onSubmit(v, err); } catch (e) { err(e.message); } finally { busy = false; box.classList.remove("busy"); if (box.isConnected) dots(); } };
+  const press = k => { if (busy) return; if (k === "del") v = v.slice(0, -1); else if (k === "ok") return submit(); else if (v.length < maxLen) v += k; $("[data-msg]", box).innerHTML = hint; dots(); if (autoLen && v.length === autoLen) submit(); };
+  $$("[data-k]", box).forEach(b => { b.onclick = () => press(b.dataset.k); });
+  const kd = e => { if (!box.isConnected) return document.removeEventListener("keydown", kd); if (/^\d$/.test(e.key)) press(e.key); else if (e.key === "Backspace") press("del"); else if (e.key === "Enter") press("ok"); else return; e.preventDefault(); };
+  document.addEventListener("keydown", kd); dots();
+  return { clear: () => { v = ""; dots(); }, error: err };
+}
+const profAv = (p, size) => `<span class="pf-av" style="width:${size}px;height:${size}px;font-size:${Math.round(size / 2.6)}px">${p.photo ? `<img src="/api/public/users/${esc(p.id)}/photo" alt="" loading="lazy">` : esc(initials(p.name))}</span>`;
 function branchLogin(b) {
-  let lastUser = ""; try { lastUser = localStorage.getItem("lastUser") || ""; } catch (e) {}
-  const m = openModal({ title: "เข้าสู่ระบบสาขา", size: "", body: `<div class="login-brand">${bdotH(b, `background:${esc(b.color || "#1f6feb")}`)}<div><div class="bold">${esc(b.name)}</div><div class="muted small">ใส่ชื่อผู้ใช้และรหัสผ่านของคุณ</div></div></div>
-    <div data-err></div><form data-f class="stack"><label class="field"><span>ชื่อผู้ใช้ (User)</span><input class="input" name="username" value="${esc(lastUser)}" autocomplete="username" autocapitalize="off" placeholder="เว้นว่าง = ใช้รหัสสาขา (ผู้จัดการ)"></label>
-    <label class="field"><span>รหัสผ่าน</span>${pwInput("password", "••••••")}</label>
-    <div class="field-hint">ผู้จัดการสาขา: เว้นชื่อผู้ใช้ว่าง แล้วใส่ <b>รหัสผ่านสาขา</b> (สิทธิ์เต็ม)</div>
-    <button class="btn primary" style="width:100%;height:42px">${icon("lock")} เข้าสู่ระบบ</button></form>` });
-  bindPwEyes(m.el);
-  if (lastUser) setTimeout(() => $("[name=password]", m.el).focus(), 40);
-  $("[data-f]", m.el).onsubmit = async e => {
-    e.preventDefault(); const btn = $("button.primary", m.el); const f = formData(m.el);
-    try { await withBtn(btn, async () => {
-      const r = await api("POST", "/api/branch/login", { branchId: b.id, username: f.username.trim(), password: f.password }, { noRedirect: true });
-      try { localStorage.setItem("lastUser", f.username.trim()); } catch (e2) {}
-      S.branchTokens[b.id] = r.token; saveBT(); S._lastPw = r.mustChange ? f.password : null; S.bid = null; S.binfo = null; m.close(); go("#/b/" + b.id + "/home");
-    }); } catch (err) { $("[data-err]", m.el).innerHTML = `<div class="err-box">${esc(err.message)}</div>`; $("[name=password]", m.el).select(); }
-  };
+  const lk = "lastProfile:" + b.id; let last = ""; try { last = localStorage.getItem(lk) || ""; } catch (e) {}
+  const m = openModal({ title: "เข้าสู่ระบบสาขา", size: "", body: `<div class="login-brand">${bdotH(b, `background:${esc(b.color || "#1f6feb")}`)}<div><div class="bold">${esc(b.name)}</div><div class="muted small" data-sub>เลือกชื่อของคุณ</div></div></div><div data-step><div class="muted small" style="padding:20px;text-align:center">กำลังโหลด…</div></div>` });
+  const step = $("[data-step]", m.el), sub = t => { $("[data-sub]", m.el).textContent = t; };
+  let profiles = [];
+  const done = async (r, extra, viaProfile) => {
+    S.branchTokens[b.id] = r.token; saveBT(); S._lastPw = r.mustChange ? extra : null; S.bid = null; S.binfo = null; m.close();
+    if (viaProfile && r.needPin && r.user) await pinSetup({ token: r.token, name: r.user.name || r.user.username, first: true });
+    go("#/b/" + b.id + "/home"); };
+  const back = `<button type="button" class="btn ghost sm" data-back>← เปลี่ยนคน</button>`;
+  const bindBack = () => { $("[data-back]", step).onclick = pickStep; };
+  const pickStep = () => { sub("เลือกชื่อของคุณ");
+    const list = profiles.slice().sort((x, y) => (y.id === last) - (x.id === last));
+    step.innerHTML = `<div class="pf-grid">${list.map(p => `<button type="button" class="pf-tile ${p.id === last ? "last" : ""}" data-pf="${esc(p.id)}">${profAv(p, 56)}<span class="pf-n">${esc(p.name)}</span></button>`).join("")}
+      <button type="button" class="pf-tile mgr" data-pf="__mgr"><span class="pf-av" style="width:56px;height:56px">${icon("key")}</span><span class="pf-n">ผู้จัดการสาขา<small>รหัสสาขา</small></span></button></div>
+      <div style="text-align:center;margin-top:12px"><a href="#" class="small muted" data-classic>เข้าด้วยชื่อผู้ใช้ / รหัสผ่าน</a></div>`;
+    $$("[data-pf]", step).forEach(x => { x.onclick = () => x.dataset.pf === "__mgr" ? mgrStep() : userStep(profiles.find(p => p.id === x.dataset.pf)); });
+    $("[data-classic]", step).onclick = e => { e.preventDefault(); classicStep(); }; };
+  const remember = p => { try { localStorage.setItem(lk, p.id); localStorage.setItem("lastUser", p.username); } catch (e) {} };
+  const userStep = p => {
+    if (!p.hasPin) { sub(p.name);
+      step.innerHTML = `<div class="pf-head">${profAv(p, 64)}<div class="bold">${esc(p.name)}</div></div><div class="info-box" style="margin:10px 0">ยังไม่ได้ตั้งรหัส PIN — ใส่<b>รหัสผ่านเดิม</b>ครั้งนี้ครั้งเดียว แล้วระบบจะให้ตั้ง PIN ตัวเลขไว้ใช้ครั้งต่อไป</div><div data-err></div>
+        <form data-f class="stack"><label class="field"><span>รหัสผ่าน</span>${pwInput("password", "", "current-password")}</label><button class="btn primary" style="width:100%;height:42px">${icon("lock")} เข้าสู่ระบบ</button></form><div style="margin-top:10px">${back}</div>`;
+      bindPwEyes(step); bindBack(); setTimeout(() => { const i = $("[name=password]", step); if (i) i.focus(); }, 40);
+      $("[data-f]", step).onsubmit = async e => { e.preventDefault(); const pw = $("[name=password]", step).value, btn = $("button.primary", step);
+        try { await withBtn(btn, async () => { const r = await api("POST", "/api/branch/login", { branchId: b.id, userId: p.id, password: pw }, { noRedirect: true }); remember(p); await done(r, pw, true); }); }
+        catch (er) { $("[data-err]", step).innerHTML = `<div class="err-box">${esc(er.message)}</div>`; } };
+      return; }
+    sub("ใส่รหัส PIN");
+    step.innerHTML = `<div class="pf-head">${profAv(p, 64)}<div class="bold">${esc(p.name)}</div></div><div data-pad></div><div style="text-align:center">${back}</div>`; bindBack();
+    pinPad($("[data-pad]", step), { hint: "กดรหัส PIN ของคุณ", autoLen: 6, onSubmit: async (pin, err) => {
+      try { const r = await api("POST", "/api/branch/login", { branchId: b.id, userId: p.id, pin }, { noRedirect: true }); remember(p); await done(r); } catch (e) { err(e.message); } } }); };
+  const mgrStep = () => { sub("ผู้จัดการสาขา · ใส่รหัสสาขา");
+    step.innerHTML = `<div class="pf-head"><span class="pf-av" style="width:64px;height:64px">${icon("key")}</span><div class="bold">ผู้จัดการสาขา</div></div><div data-pad></div>
+      <div class="row" style="justify-content:space-between;margin-top:4px">${back}<a href="#" class="small muted" data-kb>รหัสมีตัวอักษร? ใช้แป้นพิมพ์</a></div>`; bindBack();
+    const login = async pw => { const r = await api("POST", "/api/branch/login", { branchId: b.id, password: pw }, { noRedirect: true }); await done(r); };
+    pinPad($("[data-pad]", step), { maxLen: 20, minLen: 1, hint: "กดรหัสผ่านสาขา", onSubmit: async (pw, err) => { try { await login(pw); } catch (e) { err(e.message); } } });
+    $("[data-kb]", step).onclick = e => { e.preventDefault();
+      $("[data-pad]", step).innerHTML = `<div data-err></div><form data-f class="stack" style="margin:10px 0"><label class="field"><span>รหัสผ่านสาขา</span>${pwInput("password", "")}</label><button class="btn primary" style="width:100%;height:42px">${icon("lock")} เข้าสู่ระบบ</button></form>`;
+      e.target.remove(); bindPwEyes(step); $("[name=password]", step).focus();
+      $("[data-f]", step).onsubmit = async ev => { ev.preventDefault(); const btn = $("button.primary", step);
+        try { await withBtn(btn, () => login($("[name=password]", step).value)); } catch (er) { $("[data-err]", step).innerHTML = `<div class="err-box">${esc(er.message)}</div>`; } }; }; };
+  const classicStep = () => { sub("ใส่ชื่อผู้ใช้และรหัสผ่าน"); let lastUser = ""; try { lastUser = localStorage.getItem("lastUser") || ""; } catch (e) {}
+    step.innerHTML = `<div data-err></div><form data-f class="stack"><label class="field"><span>ชื่อผู้ใช้ (User)</span><input class="input" name="username" value="${esc(lastUser)}" autocomplete="username" autocapitalize="off"></label>
+      <label class="field"><span>รหัสผ่าน</span>${pwInput("password", "••••••")}</label><button class="btn primary" style="width:100%;height:42px">${icon("lock")} เข้าสู่ระบบ</button></form><div style="margin-top:10px">${back.replace("เปลี่ยนคน", "กลับไปเลือกชื่อ")}</div>`;
+    bindPwEyes(step); bindBack();
+    $("[data-f]", step).onsubmit = async e => { e.preventDefault(); const btn = $("button.primary", step), f = formData(step);
+      try { await withBtn(btn, async () => { const r = await api("POST", "/api/branch/login", { branchId: b.id, username: f.username.trim(), password: f.password }, { noRedirect: true });
+        try { localStorage.setItem("lastUser", f.username.trim()); } catch (e2) {} await done(r, f.password); }); }
+      catch (err) { $("[data-err]", step).innerHTML = `<div class="err-box">${esc(err.message)}</div>`; } }; };
+  api("GET", "/api/public/branches/" + b.id + "/profiles").then(r => { profiles = r.profiles; pickStep(); }).catch(() => classicStep());
+}
+// ตั้ง / เปลี่ยน PIN (กด 2 รอบ) — first: หลังเข้าครั้งแรกด้วยรหัสผ่าน
+function pinSetup({ token, name, first, hasPin }) {
+  return new Promise(res => {
+    const m = openModal({ title: hasPin ? "เปลี่ยนรหัส PIN" : "ตั้งรหัส PIN เข้าใช้งาน", onClose: () => res(false), body: `<div class="muted small" style="text-align:center" data-t></div><div data-pad></div>${first ? `<div style="text-align:center"><a href="#" class="small muted" data-skip>ข้ามไปก่อน</a></div>` : ""}` });
+    const t = x => { $("[data-t]", m.el).innerHTML = x; }; let oldPin = "", p1 = "";
+    const ask1 = () => { t(`${name ? esc(name) + " · " : ""}ตั้งรหัส PIN ตัวเลข <b>4–6 หลัก</b> สำหรับเข้าระบบครั้งต่อไป`);
+      pinPad($("[data-pad]", m.el), { hint: "PIN ใหม่", onSubmit: async v => { p1 = v; ask2(); } }); };
+    const ask2 = () => { t("กด PIN เดิมอีกครั้งเพื่อยืนยัน");
+      pinPad($("[data-pad]", m.el), { hint: "ยืนยัน PIN", autoLen: p1.length, onSubmit: async (v, err) => { if (v !== p1) { err("PIN ไม่ตรงกัน ลองใหม่"); setTimeout(ask1, 900); return; }
+        await api("POST", "/api/user/pin", { pin: v, oldPin }, { token }); toast("ตั้ง PIN แล้ว — ครั้งหน้าเลือกชื่อแล้วกด PIN ได้เลย"); m.close(); res(true); } }); };
+    if (hasPin) { t("กด PIN ปัจจุบัน"); pinPad($("[data-pad]", m.el), { hint: "PIN ปัจจุบัน", onSubmit: async v => { oldPin = v; ask1(); } }); } else ask1();
+    const sk = $("[data-skip]", m.el); if (sk) sk.onclick = e => { e.preventDefault(); m.close(); };
+  });
 }
 // ผู้ใช้เข้าครั้งแรก / ถูกรีเซ็ตรหัส → ต้องตั้งรหัสใหม่ก่อนใช้งาน
 function userForceChange(bid) {
@@ -476,7 +541,7 @@ function branchNav() {
     { key: "attendance", label: "ลงเวลา / เช็คอิน", icon: "clock" },
     { sec: "บัตรเครดิต" }, { key: "cards", label: "บัตรเครดิต & ผ่อนชำระ", icon: "wallet", badge: S.pending && S.pending.cards },
     { sec: "ตั้งค่า" }, { key: "settings", label: "หมวด & ช่องทาง", icon: "settings" }, { key: "log", label: "Log การใช้งาน", icon: "history" },
-    { key: "password", label: S.binfo && S.binfo.me.kind === "user" ? "เปลี่ยนรหัสผ่านของฉัน" : "เปลี่ยนรหัสผ่านสาขา", icon: "key", show: true }];
+    { key: "password", label: S.binfo && S.binfo.me.kind === "user" ? "PIN / รหัสผ่านของฉัน" : "เปลี่ยนรหัสผ่านสาขา", icon: "key", show: true }];
   const vis = all.filter(n => (n.sec && n.show !== false) || (!n.sec && (n.show !== undefined ? n.show : canView(n.key)))).map(n => n.sec ? n : { ...n, href: b + n.key });
   return vis.filter((n, i) => !n.sec || (vis[i + 1] && !vis[i + 1].sec)); // ซ่อนหัวข้อที่ไม่มีเมนู
 }
@@ -2852,10 +2917,12 @@ BRANCH_PAGES.settings = { title: () => "หมวด & ช่องทาง", s
 } };
 BRANCH_PAGES.password = { title: () => S.binfo.me.kind === "user" ? "เปลี่ยนรหัสผ่านของฉัน" : "เปลี่ยนรหัสผ่านสาขา", async render(c) {
   if (S.binfo.me.kind === "user") {
-    c.innerHTML = `<div class="card" style="max-width:480px"><div class="card-h"><h3>บัญชีผู้ใช้: ${esc(S.binfo.me.username)}</h3></div><form class="card-b stack" data-f>
+    c.innerHTML = `<div class="card" style="max-width:480px;margin-bottom:14px"><div class="card-h"><h3>รหัส PIN เข้าใช้งาน</h3></div><div class="card-b"><div class="muted small" style="margin-bottom:10px">หน้าเข้าสาขา: เลือกชื่อของคุณ แล้วกด PIN ตัวเลข 4–6 หลัก · ${S.binfo.me.hasPin ? `<span class="chip good plain">ตั้งแล้ว</span>` : `<span class="chip warn plain">ยังไม่ได้ตั้ง</span>`}</div><button class="btn primary" data-pin>${icon("key")} ${S.binfo.me.hasPin ? "เปลี่ยน PIN" : "ตั้ง PIN"}</button></div></div>
+    <div class="card" style="max-width:480px"><div class="card-h"><h3>บัญชีผู้ใช้: ${esc(S.binfo.me.username)}</h3></div><form class="card-b stack" data-f>
       <label class="field"><span>รหัสผ่านปัจจุบัน</span>${pwInput("oldPassword", "", "current-password")}</label><label class="field"><span>รหัสผ่านใหม่ (อย่างน้อย 6 ตัว)</span>${pwInput("newPassword", "", "new-password")}</label><label class="field"><span>ยืนยันรหัสผ่านใหม่</span>${pwInput("confirm", "", "new-password")}</label>
       <div class="field-hint">อุปกรณ์อื่นที่เข้าด้วยบัญชีนี้อยู่จะถูกออกจากระบบ</div><button class="btn primary">${icon("check")} เปลี่ยนรหัสผ่าน</button></form></div>`;
     bindPwEyes(c);
+    $("[data-pin]", c).onclick = async () => { if (await pinSetup({ token: tokenFor(S.bid), hasPin: S.binfo.me.hasPin })) { S.binfo.me.hasPin = true; this.render(c); } };
     $("[data-f]", c).onsubmit = e => { e.preventDefault(); const f = formData(c); if (f.newPassword !== f.confirm) return toast("ยืนยันรหัสผ่านไม่ตรงกัน", "bad");
       withBtn($("button.primary", c), async () => { await api("POST", "/api/user/change-password", f, { token: tokenFor(S.bid) }); toast("เปลี่ยนรหัสผ่านแล้ว"); $("[data-f]", c).reset(); }).catch(() => {}); };
     return;
@@ -2964,6 +3031,8 @@ function bindPosLang(root, redraw) { $$("[data-plang]", root).forEach(b => { b.o
 async function posBoot(force) { if (force || !S.posBoot || S.posBoot._bid !== S.bid) { S.posBoot = await bapi("GET", "/pos/boot"); S.posBoot._bid = S.bid; const fr = S.posBoot.config && S.posBoot.config.frame; if (fr && fr.url) { const im = new Image(); im.src = fr.url; S._frPre = im; } } return S.posBoot; }
 const posCats = boot => { const used = [...new Set(boot.menu.map(m => m.category || "อื่นๆ"))], order = boot.config.menuCats || []; return used.sort((a, b) => { const ia = order.indexOf(a), ib = order.indexOf(b); return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib) || a.localeCompare(b, "th"); }); };
 const posLineTotal = l => r2(l.price * l.qty + (l.addons || []).reduce((a, x) => a + x.price * x.qty, 0));
+// v3.9 ส่งรายละเอียดเต็มไปจอลูกค้า (แบบ/ขนาด · ท็อปปิ้ง · หมายเหตุ)
+const dispItems = () => S.posCart.map(l => ({ name: l.name, type: l.type || "", qty: l.qty, price: l.price, total: posLineTotal(l), note: l.note || "", addons: (l.addons || []).map(a => ({ name: a.name, qty: a.qty, price: a.price })) }));
 function posStopTimers() { if (S.posTimer) { clearInterval(S.posTimer); S.posTimer = null; } }
 
 /* ---------- QR + เทมเพลตชำระเงิน (กรอบ QR) ---------- */
@@ -3025,7 +3094,7 @@ BRANCH_PAGES.pos = { title: () => "POS ขายหน้าร้าน", nav: 
     if (same) same.qty += line.qty; else S.posCart.push({ ...line, key: Math.random().toString(36).slice(2) });
     drawGrid(); drawCart(); pushDisplay(); };
   const pushDisplay = debounce(() => { const tot = S.posCart.reduce((a, l) => a + posLineTotal(l), 0);
-    bapi("POST", "/pos/display", S.posCart.length ? { mode: "cart", amount: tot, items: S.posCart.map(l => ({ name: l.name + (l.type ? " (" + l.type + ")" : ""), qty: l.qty, total: posLineTotal(l) })) } : { mode: "idle" }).catch(() => {}); }, 400);
+    bapi("POST", "/pos/display", S.posCart.length ? { mode: "cart", amount: tot, items: dispItems() } : { mode: "idle" }).catch(() => {}); }, 400);
   const drawCart = () => {
     const tot = r2(S.posCart.reduce((a, l) => a + posLineTotal(l), 0)), n = S.posCart.reduce((a, l) => a + l.qty, 0);
     const html = `<div class="pc-head"><b>${PT("cart")}</b><span class="grow"></span>${S.posCart.length ? `<button class="btn sm ghost" data-pclear>${PT("clear")}</button>` : ""}<button class="btn sm ghost icon pc-x" data-pcx>${icon("x")}</button></div>
@@ -3077,7 +3146,7 @@ function posCheckout(boot, after) {
       <details class="pay-more"><summary>${PT("discount")} / ${PT("note")}</summary><div class="grid g2" style="margin-top:8px"><label class="field"><span>${PT("discount")}</span><input class="input num" data-pdisc inputmode="decimal" placeholder="0"></label><label class="field"><span>${PT("note")}</span><input class="input" data-pnote2></label></div></details></div>`,
     foot: `<button class="btn" data-close>${icon("x")}</button><button class="btn primary pay-ok" data-pok>${icon("check")} ${PT("confirmPaid")}</button>` });
   const el = m.el;
-  const oc = m.close; m.close = () => { oc(); bapi("POST", "/pos/display", { mode: "cart", amount: sub, items: S.posCart.map(l => ({ name: l.name, qty: l.qty, total: posLineTotal(l) })) }).catch(() => {}); };
+  const oc = m.close; m.close = () => { oc(); bapi("POST", "/pos/display", { mode: "cart", amount: sub, items: dispItems() }).catch(() => {}); };
   $$("[data-close],[data-x]", el).forEach(b => { b.onclick = () => m.close(); });
   const drawPanel = async () => {
     $("[data-ptot]", el).textContent = "฿" + fmt(total());
@@ -3101,7 +3170,7 @@ function posCheckout(boot, after) {
         <div class="pay-change"><span>${PT("change")}</span><b data-pchg>฿0.00</b></div></div>`;
       const inp = $("[data-pcash]", el), upd = () => { const v = num(inp.value); const ch = inp.value === "" ? 0 : v - t; $("[data-pchg]", el).textContent = ch < 0 ? PT("notEnough") : "฿" + fmt(ch); $("[data-pchg]", el).classList.toggle("neg", ch < 0); };
       inp.oninput = upd; $$("[data-pq]", el).forEach(b => { b.onclick = () => { inp.value = b.dataset.pq; upd(); }; }); setTimeout(() => inp.focus(), 50);
-      bapi("POST", "/pos/display", { mode: "cart", amount: t, items: S.posCart.map(l => ({ name: l.name, qty: l.qty, total: posLineTotal(l) })) }).catch(() => {});
+      bapi("POST", "/pos/display", { mode: "cart", amount: t, discount: r2(sub - t), items: dispItems() }).catch(() => {});
     } else {
       p.innerHTML = `<label class="field"><span>${PT("channel")}</span><select class="input" data-pch>${(others.length ? others : boot.channels).map(n => opt(n)).join("")}</select></label>`;
     }
@@ -3604,8 +3673,8 @@ BRANCH_PAGES.posreport = { title: () => "รายงานขาย POS", nav: 
 } };
 /* ---------- จอลูกค้า (ไม่ต้องล็อกอิน) ---------- */
 const DISP_L = {
-  th: { ready: "✅ เสร็จแล้ว รับได้เลย", wait: "⏳ กำลังทำ", scan: "สแกนเพื่อชำระเงิน", total: "รวม", thanks: "ขอบคุณครับ", yourQ: "เลขคิวของคุณ", change: "เงินทอน", conn: "กำลังเชื่อมต่อ…" },
-  en: { ready: "✅ Ready for pickup", wait: "⏳ Preparing", scan: "Scan to pay", total: "Total", thanks: "Thank you", yourQ: "Your queue number", change: "Change", conn: "Connecting…" },
+  th: { items: "รายการ", disc: "ส่วนลด", ready: "เสร็จแล้ว รับได้เลย", wait: "กำลังทำ", scan: "สแกนเพื่อชำระเงิน", total: "รวม", thanks: "ขอบคุณครับ", yourQ: "เลขคิวของคุณ", change: "เงินทอน", conn: "กำลังเชื่อมต่อ…" },
+  en: { items: "items", disc: "Discount", ready: "Ready for pickup", wait: "Preparing", scan: "Scan to pay", total: "Total", thanks: "Thank you", yourQ: "Your queue number", change: "Change", conn: "Connecting…" },
   my: { ready: "✅ ပြီးပါပြီ ယူနိုင်ပါပြီ", wait: "⏳ ချက်နေသည်", scan: "ငွေပေးရန် စကင်ဖတ်ပါ", total: "စုစုပေါင်း", thanks: "ကျေးဇူးတင်ပါတယ်", yourQ: "သင့်တန်းစီနံပါတ်", change: "ပြန်အမ်းငွေ", conn: "ချိတ်ဆက်နေသည်…" },
   lo: { ready: "✅ ແລ້ວ ຮັບໄດ້ເລີຍ", wait: "⏳ ກຳລັງເຮັດ", scan: "ສະແກນເພື່ອຈ່າຍເງິນ", total: "ລວມ", thanks: "ຂອບໃຈ", yourQ: "ເລກຄິວຂອງທ່ານ", change: "ເງິນທອນ", conn: "ກຳລັງເຊື່ອມຕໍ່…" } };
 // จอลูกค้า: ภาษาไทยอย่างเดียว เว้นแต่ลูกค้ากดเปลี่ยนภาษาเอง (กลับเป็นไทยเองหลังขายบิลถัดไป)
@@ -3619,10 +3688,16 @@ async function renderDisplay(key) {
     const board = `<div class="disp-board"><div class="db-col ready"><div class="db-h">${L("ready")}</div><div class="db-nums">${q.ready.map(n => `<span>${esc(n)}</span>`).join("") || `<em>—</em>`}</div></div>
       <div class="db-col wait"><div class="db-h">${L("wait")}</div><div class="db-nums">${q.waiting.map(n => `<span>${esc(n)}</span>`).join("") || `<em>—</em>`}</div></div></div>`;
     const head = `<div class="disp-head">${d.logo ? `<img src="${esc(d.logo)}">` : ""}<b>${esc(d.shop)}</b><div class="disp-lang">${[["th", "ไทย"], ["en", "EN"]].map(([k, l]) => `<button data-dl="${k}" class="${lang === k ? "on" : ""}">${l}</button>`).join("")}</div></div>`;
+    // ใบเสร็จ: รายการ + แบบ/ขนาด + ท็อปปิ้ง + หมายเหตุ
+    const slip = (items, amount, disc) => { items = items || []; const n = items.reduce((a, i) => a + Number(i.qty || 0), 0);
+      return `<div class="dsl"><div class="dsl-shop">${esc(d.shop)}</div><div class="dsl-meta">${items.length ? `${n} ${L("items")}` : ""}</div><div class="dsl-cut"></div>
+        <div class="dsl-list">${items.map(i => `<div class="dsl-it"><div class="dsl-r"><span class="dsl-q">${fmtQ(i.qty)}×</span><span class="dsl-n">${esc(i.name)}</span><span class="dsl-a">${fmt(i.price != null && (i.addons || []).length ? i.price * i.qty : i.total)}</span></div>
+          ${i.type ? `<div class="dsl-s"><span>${esc(i.type)}</span></div>` : ""}${(i.addons || []).map(a => `<div class="dsl-s"><span>+ ${esc(a.name)}${a.qty > 1 ? " ×" + fmtQ(a.qty) : ""}</span><span>${a.price ? fmt(a.price * a.qty) : ""}</span></div>`).join("")}${i.note ? `<div class="dsl-s dsl-note"><span>“${esc(i.note)}”</span></div>` : ""}</div>`).join("")}</div>
+        <div class="dsl-cut"></div>${disc ? `<div class="dsl-sum"><span>${L("disc")}</span><span>−${fmt(disc)}</span></div>` : ""}<div class="dsl-tot"><span>${L("total")}</span><b>฿${fmt(amount)}</b></div></div>`; };
     let main;
-    if (s.mode === "pay") main = `<div class="disp-pay"><div class="dp-t">${L("scan")}</div>${d.frame ? `<div class="dp-frame">${qrFramed(s.svg, d.frame)}</div>` : `<div class="dp-qr">${s.svg}</div>`}<div class="dp-amt">฿${fmt(s.amount)}</div></div>`;
-    else if (s.mode === "cart") main = `<div class="disp-cart"><div class="dc-list">${s.items.map(i => `<div class="dc-row"><span>${i.qty}× ${esc(i.name)}</span><b>${fmt(i.total)}</b></div>`).join("")}</div><div class="dc-tot"><span>${L("total")}</span><b>฿${fmt(s.amount)}</b></div></div>`;
-    else if (s.mode === "done") main = `<div class="disp-done"><div>${L("thanks")}</div><div class="dd-l">${L("yourQ")}</div><div class="dd-q">${esc(s.queueNo)}</div>${s.change != null ? `<div class="dd-c">${L("change")} ฿${fmt(s.change)}</div>` : ""}</div>`;
+    if (s.mode === "pay") main = `<div class="disp-pay2">${(s.items || []).length ? slip(s.items, s.amount, s.discount) : ""}<div class="disp-pay"><div class="dp-t">${L("scan")}</div>${d.frame ? `<div class="dp-frame">${qrFramed(s.svg, d.frame)}</div>` : `<div class="dp-qr">${s.svg}</div>`}<div class="dp-amt">฿${fmt(s.amount)}</div></div></div>`;
+    else if (s.mode === "cart") main = slip(s.items, s.amount, s.discount);
+    else if (s.mode === "done") main = `<div class="disp-done"><div class="dd-ok">✓</div><div class="dd-t">${L("thanks")}</div><div class="dd-l">${L("yourQ")}</div><div class="dd-q">${esc(s.queueNo)}</div>${s.change != null ? `<div class="dd-c">${L("change")} <b>฿${fmt(s.change)}</b></div>` : ""}</div>`;
     else main = "";
     $("[data-disp]").innerHTML = head + (main ? `<div class="disp-body"><div class="disp-main">${main}</div>${board}</div>` : `<div class="disp-body idle">${board}</div>`);
     $$("[data-dl]").forEach(b => { b.onclick = () => { lang = b.dataset.dl; draw(d); }; });
@@ -4528,9 +4603,9 @@ ADMIN_PAGES.users = { title: "ผู้ใช้งาน & สิทธิ์",
     <div class="card"><div class="tbl-wrap">${users.length ? `<table class="tbl"><thead><tr><th>ผู้ใช้</th><th>สาขาที่เข้าได้</th><th>สิทธิ์เมนู</th><th>อนุมัติ</th><th>สถานะ</th><th>เข้าใช้ล่าสุด</th><th></th></tr></thead><tbody>${users.map(u => `<tr class="click" data-id="${u.id}" style="${u.active ? "" : "opacity:.55"}">
       <td><div class="bold">${esc(u.name)}</div><div class="muted small">${esc(u.username)}</div></td><td class="small">${u.allBranches ? `<span class="chip blue plain">ทุกสาขา</span>` : u.branchIds.map(id => esc(bname(id))).join(", ")}</td>
       <td class="small" style="max-width:300px">${esc(permSummary(u))}</td><td class="small">${[u.approveStock && "สต็อก", u.approveLeave && "การลา", u.approveAdvance && "เบิกเงิน"].filter(Boolean).map(x => `<span class="chip good plain">${x}</span>`).join(" ") || "-"}</td>
-      <td>${!u.active ? `<span class="chip">ปิดใช้งาน</span>` : u.mustChange ? `<span class="chip warn">รอเปลี่ยนรหัส</span>` : `<span class="chip good">ใช้งาน</span>`}</td><td class="small">${thDateTime(u.lastLoginAt)}</td><td>${icon("edit")}</td></tr>`).join("")}</tbody></table>`
+      <td>${!u.active ? `<span class="chip">ปิดใช้งาน</span>` : !u.hasPin ? `<span class="chip warn">ยังไม่ตั้ง PIN</span>` : `<span class="chip good">ใช้งาน</span>`}</td><td class="small">${thDateTime(u.lastLoginAt)}</td><td>${icon("edit")}</td></tr>`).join("")}</tbody></table>`
       : emptyBox("ยังไม่มีผู้ใช้ — กด “เพิ่มผู้ใช้” เพื่อสร้างบัญชีให้พนักงาน", "userKey")}</div></div>
-    <div class="info-box" style="margin-top:14px">รหัสผ่านสาขาเดิมยังใช้ได้ตามปกติ: ที่หน้าเข้าสาขา <b>เว้นชื่อผู้ใช้ว่าง</b> แล้วใส่รหัสสาขา = ผู้จัดการสาขา (สิทธิ์เต็มเฉพาะสาขานั้น)</div>`;
+    <div class="info-box" style="margin-top:14px">หน้าเข้าสาขาแสดงรายชื่อผู้ใช้ที่เข้าสาขานั้นได้ — แตะชื่อแล้วกด PIN · ปุ่ม <b>“ผู้จัดการสาขา”</b> ใช้รหัสผ่านสาขาเดิม (สิทธิ์เต็มเฉพาะสาขานั้น)</div>`;
   $("[data-new]", c).onclick = () => userModal(null, menus, branches, () => self.render(c));
   $$("tr[data-id]", c).forEach(tr => { tr.onclick = () => userModal(users.find(u => u.id === tr.dataset.id), menus, branches, () => self.render(c)); });
 } };
@@ -4541,7 +4616,9 @@ function userModal(u, menus, branches, after) {
   const m = openModal({ title: isNew ? "เพิ่มผู้ใช้งาน" : "แก้ไขผู้ใช้ · " + esc(u.username), size: "xl", sticky: true, body: `<div class="grid g3">
       <label class="field"><span>ชื่อผู้ใช้ (ใช้เข้าระบบ) <em>*</em></span><input class="input" name="username" value="${esc(u.username)}" autocapitalize="off" ${isNew ? "" : "readonly"} placeholder="เช่น somchai"></label>
       <label class="field"><span>ชื่อที่แสดง</span><input class="input" name="name" value="${esc(u.name)}" placeholder="เช่น สมชาย (ครัว)"></label>
-      ${isNew ? `<label class="field"><span>รหัสผ่านชั่วคราว (อย่างน้อย 6 ตัว) <em>*</em></span>${pwInput("password", "", "new-password")}</label>` : `<div class="field" style="align-self:end"><button type="button" class="btn" style="width:100%" data-reset>${icon("key")} รีเซ็ตรหัสผ่าน</button></div>`}</div>
+      <label class="field"><span>รหัส PIN เข้าใช้งาน (ตัวเลข 4–6 หลัก)${isNew ? " <em>*</em>" : u.hasPin ? ` <span class="chip good plain">ตั้งแล้ว</span>` : ` <span class="chip warn plain">ยังไม่ตั้ง</span>`}</span><input class="input num" name="pin" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" placeholder="${isNew ? "เช่น 1234" : "เว้นว่าง = ไม่เปลี่ยน"}"></label></div>
+    <div class="field-hint">หน้าเข้าสาขา พนักงานแตะชื่อตัวเอง แล้วกด PIN บนแป้นตัวเลข${isNew ? "" : ` · <a href="#" data-reset>รีเซ็ตรหัสผ่าน (สำหรับเข้าด้วยชื่อผู้ใช้)</a>${u.hasPin ? ` · <a href="#" data-clrpin>ลบ PIN</a>` : ""}`}</div>
+    ${isNew ? `<details style="margin-top:8px"><summary class="small muted">ตั้งรหัสผ่านด้วย (ไม่บังคับ — สำหรับเข้าด้วยชื่อผู้ใช้)</summary><label class="field" style="margin-top:8px;max-width:320px"><span>รหัสผ่าน (อย่างน้อย 6 ตัว)</span>${pwInput("password", "", "new-password")}</label></details>` : ""}
     <div class="section-t" style="margin-top:18px">ก) สาขาที่เข้าได้</div>
     <label class="check"><input type="checkbox" name="allBranches" ${u.allBranches ? "checked" : ""}> ทุกสาขา (รวมสาขาที่สร้างใหม่ในอนาคต)</label>
     <div class="row wrap" style="margin-top:8px" data-brs>${branches.map(b => `<label class="check chip-check"><input type="checkbox" data-br="${b.id}" ${u.branchIds.includes(b.id) ? "checked" : ""}> ${esc(b.name)}</label>`).join("")}</div>
@@ -4562,11 +4639,13 @@ function userModal(u, menus, branches, after) {
     $("[name=approveStock]", m.el).checked = !!p[2].s; $("[name=approveLeave]", m.el).checked = !!p[2].l; $("[name=approveAdvance]", m.el).checked = !!p[2].a; drawPerms(); }; });
   const sv = $("[data-save]", m.el);
   sv.onclick = () => withBtn(sv, async () => { const f = formData(m.el);
-    const body = { username: f.username.trim(), name: f.name, password: f.password, allBranches: !!f.allBranches, branchIds: $$("[data-br]", m.el).filter(x => x.checked).map(x => x.dataset.br),
+    const pin = String(f.pin || "").trim(); if (pin && !/^\d{4,6}$/.test(pin)) throw new Error("PIN ต้องเป็นตัวเลข 4-6 หลัก"); if (isNew && !pin && !f.password) throw new Error("กรุณาตั้ง PIN (หรือรหัสผ่าน)");
+    const body = { username: f.username.trim(), name: f.name, password: f.password, pin: pin || undefined, allBranches: !!f.allBranches, branchIds: $$("[data-br]", m.el).filter(x => x.checked).map(x => x.dataset.br),
       perms, approveStock: !!f.approveStock, approveLeave: !!f.approveLeave, approveAdvance: !!f.approveAdvance, note: f.note };
     if (isNew) await api("POST", "/api/admin/users", body); else { delete body.password; await api("PUT", "/api/admin/users/" + u.id, body); }
     toast(isNew ? "สร้างผู้ใช้ " + body.username + " แล้ว — แจ้งรหัสชั่วคราวให้พนักงาน" : "บันทึกแล้ว"); m.close(); after(); }).catch(() => {});
-  const rs = $("[data-reset]", m.el); if (rs) rs.onclick = () => { const x = openModal({ title: "รีเซ็ตรหัส · " + esc(u.username), body: `<label class="field"><span>รหัสผ่านชั่วคราวใหม่</span>${pwInput("password", "", "new-password")}</label><div class="field-hint">ผู้ใช้จะถูกออกจากระบบ และต้องเปลี่ยนรหัสเมื่อเข้าครั้งถัดไป</div>`, foot: `<button class="btn" data-close>ยกเลิก</button><button class="btn primary" data-ok>บันทึก</button>` });
+  const cp = $("[data-clrpin]", m.el); if (cp) cp.onclick = async e => { e.preventDefault(); if (!await confirmBox("ลบ PIN ของ " + u.username + "?\nผู้ใช้ต้องเข้าด้วยรหัสผ่าน แล้วตั้ง PIN ใหม่", { okText: "ลบ PIN" })) return; await api("PUT", "/api/admin/users/" + u.id, { clearPin: true }); toast("ลบ PIN แล้ว"); m.close(); after(); };
+  const rs = $("[data-reset]", m.el); if (rs) rs.onclick = e => { if (e) e.preventDefault(); const x = openModal({ title: "รีเซ็ตรหัส · " + esc(u.username), body: `<label class="field"><span>รหัสผ่านชั่วคราวใหม่</span>${pwInput("password", "", "new-password")}</label><div class="field-hint">ผู้ใช้จะถูกออกจากระบบ และต้องเปลี่ยนรหัสเมื่อเข้าครั้งถัดไป</div>`, foot: `<button class="btn" data-close>ยกเลิก</button><button class="btn primary" data-ok>บันทึก</button>` });
     bindPwEyes(x.el); const ok = $("[data-ok]", x.el); ok.onclick = () => withBtn(ok, async () => { await api("PUT", "/api/admin/users/" + u.id, { password: $("[name=password]", x.el).value }); x.close(); toast("รีเซ็ตรหัสแล้ว"); }).catch(() => {}); };
   const tg = $("[data-tog]", m.el); if (tg) tg.onclick = async () => { await api("PUT", "/api/admin/users/" + u.id, { active: !u.active }); m.close(); toast("อัปเดตสถานะแล้ว"); after(); };
   const dl = $("[data-del]", m.el); if (dl) dl.onclick = async () => { if (!await confirmBox("ลบผู้ใช้ " + u.username + "?\nประวัติใน Log ยังอยู่", { danger: true, okText: "ลบ" })) return; await api("DELETE", "/api/admin/users/" + u.id); m.close(); toast("ลบแล้ว"); after(); };
