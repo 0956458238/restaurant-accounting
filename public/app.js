@@ -2291,13 +2291,16 @@ async function payrollRun(c, runId) {
   }; });
   // เลือกรายการเบิกเงินที่จะหักในงวดนี้ — หักทั้งหมด หรือหักบางส่วนของแต่ละรายการ
   $$("[data-advpick]", c).forEach(b => { b.onclick = async () => { const i = +b.dataset.advpick, it = items[i];
-    let list; try { list = (await bapi("GET", "/advances/open?employeeId=" + encodeURIComponent(it.employeeId) + "&runId=" + encodeURIComponent(runId))).advances; } catch (e) { return toast(e.message, "bad"); }
+    let list, others = []; try { const r0 = await bapi("GET", "/advances/open?employeeId=" + encodeURIComponent(it.employeeId) + "&runId=" + encodeURIComponent(runId)); list = r0.advances; others = r0.others || []; } catch (e) { return toast(e.message, "bad"); }
+    const othH = others.length ? `<div class="section-t" style="margin-top:14px">รายการที่ยังหักไม่ได้</div><div class="advp-list">${others.map(a => `<div class="advp-row" style="opacity:.8;cursor:default"><div class="grow"><div class="bold">${thDate(a.date, true)} · ${baht(a.amount)}</div><div class="small muted">${esc(a.reason || "-")}</div></div>
+      ${a.why === "pending" ? `<span class="chip warn">รออนุมัติ — อนุมัติก่อนจึงหักได้</span>` : `<span class="chip good plain">หักครบแล้ว${a.payrollPeriod ? " งวด " + thMonth(a.payrollPeriod) : ""}</span>`}</div>`).join("")}</div>
+      ${others.some(a => a.why === "pending") ? `<div class="info-box" style="margin-top:8px">รายการ “รออนุมัติ” ต้องอนุมัติที่เมนู <b>รออนุมัติ</b> หรือ <b>เบิกเงินล่วงหน้า</b> ก่อน (บันทึกงวดเงินเดือนนี้ไว้ก่อน แล้วกลับมาเลือกใหม่)</div>` : ""}` : "";
     const selOf = id => it.advSel.find(a => a.id === id);
     const m = openModal({ title: "หักเงินเบิก · " + esc(it.emp.name), body: list.length ? `<div class="muted small" style="margin-bottom:8px">ติ๊กรายการที่จะหักในงวดนี้ · แก้ยอดเพื่อหักบางส่วน (ส่วนที่เหลือไปหักงวดถัดไปได้)</div>
       <div class="advp-list">${list.map(a => { const s0 = selOf(a.id); return `<label class="advp-row"><input type="checkbox" data-ac="${a.id}" ${s0 ? "checked" : ""}><div class="grow"><div class="bold">${thDate(a.date, true)} · ${baht(a.amount)}</div>
         <div class="small muted">${esc(a.reason || "-")}${a.deducted ? ` · หักไปแล้ว ${fmt(a.deducted)}` : ""} · <b>คงเหลือ ${fmt(a.remaining)}</b>${a.deductPeriod ? " · ตั้งหักงวด " + thMonth(a.deductPeriod) : ""}</div></div>
         <div class="advp-amt"><span class="small muted">หักงวดนี้</span><input class="input sm num" data-aa="${a.id}" inputmode="decimal" value="${s0 && s0.amount != null ? s0.amount : a.remaining}"></div></label>`; }).join("")}</div>
-      <div class="cf-total" data-sum></div>` : emptyBox("พนักงานคนนี้ไม่มีเงินเบิกที่ค้างหัก", "check"),
+      <div class="cf-total" data-sum></div>${othH}` : (others.length ? othH : emptyBox("พนักงานคนนี้ไม่มีเงินเบิกที่ค้างหัก", "check")),
       foot: `${it.advSel.length ? `<button class="btn ghost" data-clear>ไม่ผูกรายการ (พิมพ์ยอดเอง)</button>` : ""}<button class="btn" data-close>ยกเลิก</button>${list.length ? `<button class="btn primary" data-ok>ตกลง</button>` : ""}` });
     const get = () => list.filter(a => $(`[data-ac="${a.id}"]`, m.el).checked).map(a => ({ a, amount: num($(`[data-aa="${a.id}"]`, m.el).value) }));
     const sum = () => { const x = get(); const el = $("[data-sum]", m.el); if (el) el.innerHTML = `หักรวม <b>${baht(x.reduce((s2, y) => s2 + y.amount, 0))}</b> จาก ${x.length} รายการ`; };
