@@ -13,7 +13,7 @@ const crypto = require("crypto");
 const { Pool } = require("pg");
 
 const PORT = Number(process.env.PORT) || 3000;
-const BUILD_ID = "3.9.2";
+const BUILD_ID = "3.9.4";
 const INIT_ADMIN_USER = String(process.env.ADMIN_USER || "admin").trim();
 const INIT_ADMIN_PASS = String(process.env.ADMIN_PASS || "admin1234");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -4263,33 +4263,43 @@ function unitFactor(item, unit, strict) {
 async function recomputeItem(itemId) {
   // นับเฉพาะรายการที่อนุมัติแล้ว — รายการ "รออนุมัติ" / "ไม่อนุมัติ" ยังไม่กระทบยอด
   const { rows } = await pool.query("SELECT * FROM stock_moves WHERE item_id=$1 AND status='approved' ORDER BY move_date ASC, created_at ASC, id ASC", [itemId]);
-  let qty = 0, avg = 0;
+  let cur = fifoNew();
   for (const m of rows) {
-    const st = stockStep({ qty, avg }, m); qty = st.qty; avg = st.avg;
-    await pool.query("UPDATE stock_moves SET qty=$1, unit_cost=$2, amount=$3, balance=$4 WHERE id=$5", [r4(st.q), r4(st.unitCost), st.amount, r4(qty), m.id]);
+    const st = stockStep(cur, m); cur = st;
+    if (r4(st.q) !== r4(Number(m.qty)) || r4(st.unitCost) !== r4(Number(m.unit_cost)) || r2(st.amount) !== r2(Number(m.amount)) || r4(st.qty) !== r4(Number(m.balance)))
+      await pool.query("UPDATE stock_moves SET qty=$1, unit_cost=$2, amount=$3, balance=$4 WHERE id=$5", [r4(st.q), r4(st.unitCost), st.amount, r4(st.qty), m.id]);
   }
-  await pool.query("UPDATE stock_items SET qty=$1, avg_cost=$2, updated_at=$3 WHERE id=$4", [r4(qty), r4(avg), now(), itemId]);
+  await pool.query("UPDATE stock_items SET qty=$1, avg_cost=$2, updated_at=$3 WHERE id=$4", [r4(cur.qty), r4(cur.avg), now(), itemId]);
 }
-// คำนวณ 1 การเคลื่อนไหว (ใช้ร่วมกับการหามูลค่าสต็อก ณ วันที่ ในงบการเงิน)
+/* v3.9.4 ต้นทุนแบบ FIFO (เข้าก่อน-ออกก่อน): เก็บของเป็นล็อตตามราคาที่รับเข้า เบิก/ของเสีย/นับขาด ตัดล็อตเก่าสุดก่อน
+   avg = มูลค่าล็อตที่เหลือ ÷ จำนวนที่เหลือ (ใช้แสดงต้นทุน/หน่วยของของที่เหลือ และมูลค่าสต็อก = qty × avg) */
+const fifoNew = () => ({ qty: 0, avg: 0, layers: [], last: 0 });
 function stockStep(cur, m) {
-  let qty = cur.qty, avg = cur.avg;
-  let q = Number(m.qty), amount = Number(m.amount) || 0, unitCost = Number(m.unit_cost) || 0;
+  const L = cur.layers || (cur.layers = []); let qty = Number(cur.qty) || 0, last = Number(cur.last) || Number(cur.avg) || 0;
+  let q = Number(m.qty), amount = 0, unitCost = Number(m.unit_cost) || 0;
+  const take = n => { let cost = 0, left = n; // ตัดล็อตเก่าสุดก่อน — ไม่พอ (ติดลบ) คิดราคาล่าสุด
+    while (left > 1e-9 && L.length) { const x = L[0], t = Math.min(x.q, left); cost += t * x.c; x.q -= t; left -= t; if (x.q <= 1e-9) L.shift(); }
+    return cost + Math.max(0, left) * (L.length ? L[0].c : last); };
+  const add = (n, c) => { const deficit = Math.max(0, -qty), keep = n - deficit; if (keep > 1e-9) L.push({ q: keep, c }); };
   if (m.kind === "in") {
-    const nq = qty + q;
-    avg = nq > 0 ? (Math.max(qty, 0) * avg + q * unitCost) / Math.max(nq, q) : unitCost;
-    qty = nq; amount = r2(q * unitCost);
+    add(q, unitCost); qty += q; last = unitCost; amount = r2(q * unitCost);
   } else if (m.kind === "count") {
-    q = r4(Number(m.counted) - qty); qty = Number(m.counted); unitCost = avg; amount = r2(q * avg);
+    q = r4(Number(m.counted) - qty);
+    if (q < 0) { const cost = take(-q); unitCost = -q > 0 ? cost / -q : 0; amount = r2(-cost); }
+    else { unitCost = L.length ? L[L.length - 1].c : last; if (q > 0) add(q, unitCost); amount = r2(q * unitCost); }
+    qty = Number(m.counted);
   } else { // out / waste (qty เก็บเป็นค่าติดลบ)
-    qty = qty + q; unitCost = avg; amount = r2(Math.abs(q) * avg);
+    const n = Math.abs(q), cost = take(n); unitCost = n > 0 ? cost / n : (L.length ? L[0].c : last); amount = r2(cost); qty = qty + q;
   }
-  return { qty, avg, q, unitCost, amount };
+  const lq = L.reduce((a, x) => a + x.q, 0), lv = L.reduce((a, x) => a + x.q * x.c, 0);
+  const avg = lq > 1e-9 ? lv / lq : last;
+  return { qty, avg, q, unitCost, amount, layers: L, last };
 }
-// มูลค่าสินค้าคงเหลือ ณ สิ้นวันที่ระบุ (ใช้ราคาทุนถัวเฉลี่ย)
+// มูลค่าสินค้าคงเหลือ ณ สิ้นวันที่ระบุ (FIFO: มูลค่าล็อตที่เหลือ)
 async function stockValueAt(bid, date) {
   const { rows } = await pool.query("SELECT item_id, kind, qty, counted, unit_cost, amount FROM stock_moves WHERE branch_id=$1 AND status='approved' AND move_date<=$2 ORDER BY item_id, move_date ASC, created_at ASC, id ASC", [bid, date]);
   const st = {};
-  rows.forEach(m => { const c = st[m.item_id] || { qty: 0, avg: 0 }; const n = stockStep(c, m); st[m.item_id] = { qty: n.qty, avg: n.avg }; });
+  rows.forEach(m => { st[m.item_id] = stockStep(st[m.item_id] || fifoNew(), m); });
   return r2(Object.values(st).reduce((a, x) => a + Math.max(0, x.qty) * x.avg, 0));
 }
 function itemOut(r) {
@@ -4539,10 +4549,12 @@ route("POST", B + "/stock/transfer", async ctx => {
         [nid, tb.id, p.it.sku, p.it.name, p.it.category, p.it.unit, p.it.min_qty, p.it.note, p.it.photo || null, p.it.units || null, now()]);
       p.ti = { id: nid };
     }
-    const cost = r4(Number(p.it.avg_cost) || 0);
+    const outId = uid();
     await pool.query(`INSERT INTO stock_moves (id,branch_id,item_id,move_date,kind,qty,note,batch_id,created_by,created_at,status,approved_by,approved_at,in_unit,in_qty,xfer_id,xfer_dir,xfer_branch)
       VALUES ($1,$2,$3,$4,'out',$5,$6,$7,$8,$9,'approved',$8,$9,$10,$11,$12,'out',$13)`,
-      [uid(), ctx.branch.id, p.it.id, date, -p.q, "โยกไป " + tb.name + (note ? " · " + note : ""), xid, ctx.session.actor, now(), p.uf.f !== 1 ? p.uf.unit : null, p.uf.f !== 1 ? p.qIn : null, xid, tb.name]);
+      [outId, ctx.branch.id, p.it.id, date, -p.q, "โยกไป " + tb.name + (note ? " · " + note : ""), xid, ctx.session.actor, now(), p.uf.f !== 1 ? p.uf.unit : null, p.uf.f !== 1 ? p.qIn : null, xid, tb.name]);
+    await recomputeItem(p.it.id); // FIFO: ต้นทุนของที่โยกออก = ราคาล็อตเก่าสุดที่ถูกตัด
+    const cost = r4(Number((await pool.query("SELECT unit_cost FROM stock_moves WHERE id=$1", [outId])).rows[0].unit_cost) || 0);
     await pool.query(`INSERT INTO stock_moves (id,branch_id,item_id,move_date,kind,qty,unit_cost,note,batch_id,created_by,created_at,status,in_unit,in_qty,in_price,xfer_id,xfer_dir,xfer_branch)
       VALUES ($1,$2,$3,$4,'in',$5,$6,$7,$8,$9,$10,'pending',$11,$12,$13,$14,'in',$15)`,
       [uid(), tb.id, p.ti.id, date, r4(p.q * p.tf), r4(cost / p.tf), "รับโยกจาก " + ctx.branch.name + (note ? " · " + note : ""), xid, ctx.session.actor + " (" + ctx.branch.name + ")", now(),
@@ -5868,14 +5880,15 @@ async function fsAmounts(bid, from, to) {
   return { g, vatOut: r2(vatOut), vatIn: r2(vatIn) };
 }
 /* กำไรรวมสต็อก (v2.9): ปรับด้วย "ส่วนเปลี่ยนแปลงสต็อก" ที่อนุมัติแล้วเท่านั้น
-   = สต็อกปลายงวด − สต็อกต้นงวด − ของที่รับเข้าเองโดยไม่ผ่านรายจ่าย (ยอดยกมา/รับโยก) — สูตรเดียวกับต้นทุนขายในงบกำไรขาดทุน */
+   = สต็อกปลายงวด − สต็อกต้นงวด − ของที่รับโยกจากสาขาอื่น — สูตรเดียวกับต้นทุนขายในงบกำไรขาดทุน */
 async function stockAdjust(bid, from, to) {
   const begin = await stockValueAt(bid, dayBefore(from)), end = await stockValueAt(bid, to), other = await manualStockIn(bid, from, to);
   const pending = Number((await pool.query("SELECT COUNT(*)::int AS c FROM stock_moves WHERE branch_id=$1 AND status='pending' AND move_date<=$2", [bid, to])).rows[0].c) || 0;
   return { begin, end, other, adj: r2(end - begin - other), pending };
 }
 async function manualStockIn(bid, from, to) {
-  const r = await pool.query("SELECT COALESCE(SUM(amount),0)::float AS s FROM stock_moves WHERE branch_id=$1 AND status='approved' AND kind='in' AND ref_record_id IS NULL AND move_date BETWEEN $2 AND $3", [bid, from, to]);
+  // v3.9.3 ของที่คีย์รับเข้าเอง/ยอดยกมา ถือว่าลงรายจ่ายไว้แล้ว (เช่น รายจ่ายอื่นๆ) → ไม่หัก · หักเฉพาะของที่รับโยกจากสาขาอื่น (ต้นทุนอยู่ที่สาขาต้นทาง)
+  const r = await pool.query("SELECT COALESCE(SUM(amount),0)::float AS s FROM stock_moves WHERE branch_id=$1 AND status='approved' AND kind='in' AND ref_record_id IS NULL AND xfer_id IS NOT NULL AND move_date BETWEEN $2 AND $3", [bid, from, to]);
   return r2(r.rows[0].s);
 }
 async function plData(bid, from, to, useInv) {
@@ -6265,6 +6278,11 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-initDb().then(() => {
+initDb().then(async () => {
+  const st = await getSettings();
+  if (st.cost_method !== "fifo") { // v3.9.4 เปลี่ยนเป็น FIFO → คำนวณต้นทุนทุกสินค้าใหม่ครั้งเดียว
+    const its = (await pool.query("SELECT id FROM stock_items")).rows; for (const it of its) await recomputeItem(it.id);
+    await setSetting("cost_method", "fifo"); console.log("FIFO: คำนวณต้นทุนใหม่ " + its.length + " รายการ");
+  }
   server.listen(PORT, () => console.log("ระบบบัญชีร้านอาหาร พร้อมใช้งานที่พอร์ต " + PORT));
 }).catch(e => { console.error("เชื่อมต่อฐานข้อมูลไม่สำเร็จ:", e.message); process.exit(1); });
