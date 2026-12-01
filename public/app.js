@@ -563,7 +563,7 @@ BRANCH_PAGES.dashboard = { title: () => "ภาพรวม", async render(c) {
     </div>
     <div class="dash-grid even">
       <div class="card"><div class="card-h"><h3 class="grow">สต็อกใกล้หมด</h3><a class="btn sm" href="#/b/${S.bid}/stock">ดูสต็อก</a></div><div class="card-b flush">
-        ${s.stock.lowItems.length ? s.stock.lowItems.map(i => `<div class="list-row"><div class="grow bold">${esc(i.name)}</div><span class="chip ${i.qty <= 0 ? "bad" : "warn"}">เหลือ ${fmtQ(i.qty)} ${esc(i.unit)}</span><span class="muted small">จุดสั่งซื้อ ${fmtQ(i.minQty)}</span></div>`).join("") : emptyBox(s.stock.items ? "สต็อกทุกรายการยังเพียงพอ" : "ยังไม่มีสินค้าในสต็อก", "stock")}</div></div>
+        ${s.stock.lowItems.length ? s.stock.lowItems.map(i => `<div class="list-row"><div class="grow bold">${esc(i.name)}</div><span class="chip ${i.qty <= 0 ? "bad" : "warn"}">เหลือ ${qtyTxt(i, i.qty)}</span><span class="muted small">จุดสั่งซื้อ ${qtyTxt(i, i.minQty)}</span></div>`).join("") : emptyBox(s.stock.items ? "สต็อกทุกรายการยังเพียงพอ" : "ยังไม่มีสินค้าในสต็อก", "stock")}</div></div>
       <div class="card"><div class="card-h"><h3 class="grow">เอกสารล่าสุด</h3></div><div class="card-b flush">
         ${s.recent.length ? s.recent.map(r => `<div class="list-row" data-open="${r.id}" data-type="${r.type}" style="cursor:pointer"><span class="chip ${TYPE[r.type].chip} plain">${TYPE[r.type].th.split(" ")[0]}</span><div class="grow"><div class="desc bold" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(r.party || r.description)}</div><div class="muted small">${esc(r.docNo)} · ${thDate(r.date, true)}</div></div><div class="bold num">${baht(r.total)}</div></div>`).join("") : emptyBox("ยังไม่มีเอกสาร — เริ่มจากบันทึกรายรับหรือรายจ่าย", "file")}</div></div>
     </div>`;
@@ -745,7 +745,7 @@ function openStockPicker(line) {
       let list = q ? all.filter(i => (i.name + " " + (i.sku || "") + " " + (i.category || "")).toLowerCase().includes(q)) : all;
       if (q && !list.length) list = all; // ไม่เจอ → แสดงทั้งหมดให้เลือก
       $("[data-splist]", m.el).innerHTML = all.length ? list.slice(0, 80).map(i => `<button type="button" class="sp-item ${i.id === line.stockItemId ? "on" : ""}" data-sp="${i.id}">${ph(i)}
-        <span class="sp-t"><b>${esc(i.name)}</b><span class="muted small">${esc(i.category || "ไม่มีหมวด")} · เหลือ ${fmtQ(i.qty)} ${esc(i.unit)}${i.avgCost ? " · ทุนเฉลี่ย " + fmt(i.avgCost) : ""}</span></span><span class="sp-go">เลือก</span></button>`).join("")
+        <span class="sp-t"><b>${esc(i.name)}</b><span class="muted small">${esc(i.category || "ไม่มีหมวด")} · เหลือ ${qtyTxt(i, i.qty)}${i.avgCost ? " · ทุนเฉลี่ย " + fmt(i.avgCost) : ""}</span></span><span class="sp-go">เลือก</span></button>`).join("")
         + (q && !all.some(i => i.name.toLowerCase().includes(q)) ? `<div class="muted small" style="padding:6px 2px">ไม่พบ “${esc(q)}” — แสดงสินค้าทั้งหมด หรือสร้างใหม่ด้านล่าง</div>` : "")
         : `<div class="muted" style="padding:10px 2px">ยังไม่มีสินค้าในสต็อกเลย</div>`;
       $$("[data-sp]", m.el).forEach(b => { b.onclick = () => { fin(S.stockItems.find(x => x.id === b.dataset.sp)); oc(); }; });
@@ -1203,8 +1203,17 @@ const unitsOf = i => [{ n: i.unit || "", f: 1 }].concat(i.units || []);
 const ufOf = (i, u) => (unitsOf(i).find(x => x.n === u) || { f: 1 }).f;
 // v3.8 หน่วยที่ตั้งไว้ต่อสินค้าสำหรับแต่ละงาน (เบิก/รับเข้า/ตรวจนับ/สั่งซื้อ) + บังคับใช้
 const PREF_OF = { out: "out", waste: "out", xfer: "out", in: "in", count: "count", buy: "buy" };
-const prefU = (it, k) => { const u = it && it.unitPrefs && it.unitPrefs[PREF_OF[k] || k]; return u && unitsOf(it).some(x => x.n === u) ? u : (it ? it.unit : ""); };
-const lockU = (it, k) => !!(it && it.unitPrefs && it.unitPrefs.lock && it.unitPrefs[PREF_OF[k] || k]);
+// v3.8.1 ไม่ได้ตั้งหน่วยเฉพาะงาน → ใช้ “หน่วยแสดงคงเหลือ” (show)
+const prefRaw = (it, k) => { const p = it && it.unitPrefs; if (!p) return ""; const u = p[PREF_OF[k] || k]; if (u && unitsOf(it).some(x => x.n === u)) return u; const d = showU(it); return d !== it.unit ? d : ""; };
+const prefU = (it, k) => prefRaw(it, k) || (it ? it.unit : "");
+const lockU = (it, k) => !!(it && it.unitPrefs && it.unitPrefs.lock && prefRaw(it, k));
+// หน่วยที่ใช้แสดงยอดคงเหลือ: show → ตรวจนับ → สั่งซื้อ → เบิก → รับเข้า → หน่วยหลัก
+const showU = it => { const p = (it && it.unitPrefs) || {}; for (const k of ["show", "count", "buy", "out", "in"]) { const u = p[k]; if (u && unitsOf(it).some(x => x.n === u)) return u; } return it ? it.unit || "" : ""; };
+// "6 ถุง (12 กก)" — ไม่ลงตัว: "≈ 2.67 ถุง (8 กก)"
+const qtyTxt = (it, q, bold) => { q = Number(q) || 0; const u = showU(it), b = s => bold ? "<b>" + s + "</b>" : s;
+  if (!it || u === it.unit) return `${b(fmtQ(q))} ${esc(it ? it.unit : "")}`;
+  const v = q / ufOf(it, u), whole = Math.abs(v - Math.round(v)) < 1e-6;
+  return `${whole ? "" : "≈ "}${b(Number((whole ? Math.round(v) : v).toFixed(2)).toLocaleString("th-TH"))} ${esc(u)} <span class="q-base">(${fmtQ(q)} ${esc(it.unit)})</span>`; };
 // แสดงการแปลงหน่วยแบบอ่านง่าย: "1 ถุง = 2 กก." หรือ "2 กก. = 1 ถุง" (ตามที่ตั้งไว้)
 const uRel = (u, base) => u.a && u.b ? `${fmtQ(u.a)} ${u.n} = ${fmtQ(u.b)} ${base}` : u.f < 1 && Math.abs(1 / u.f - Math.round(1 / u.f)) < 1e-6 ? `${Math.round(1 / u.f)} ${u.n} = 1 ${base}` : `1 ${u.n} = ${fmtQ(u.f)} ${base}`;
 const unitSel = (i, cur, attr) => (i.units || []).length ? `<select class="input sm u-sel" ${attr}>${unitsOf(i).map((x, k) => opt(x.n, k === 0 ? (x.n || "หน่วยหลัก") : `${x.n} (${uRel(x, i.unit)})`, x.n === (cur || i.unit))).join("")}</select>` : `<span class="u-txt">${esc(i.unit || "")}</span>`;
@@ -1273,7 +1282,7 @@ async function stockQuick(c, st, self) {
     const groups = stockCats(show).map(n => ({ n, list: show.filter(i => (i.category || NOCAT) === n) }));
     $("[data-groups]", body).innerHTML = show.length ? groups.map(g => `<div class="q-group"><div class="q-gh">${esc(g.n)} <span>${g.list.length}</span></div><div class="q-grid">${g.list.map(i => { const inC = cart[i.id] != null;
       const cls = i.qty <= 0 ? "out" : i.low ? "low" : "";
-      return `<div class="q-item ${cls} ${inC ? "sel " + mode : ""} ${inC && mode === "in" ? "wide" : ""}" data-qi="${i.id}">${i.photoV ? `<div class="q-head"><span class="q-ph" style="background-image:url('${stockPhoto(i)}')"></span><div class="q-name">${esc(i.name)}</div></div>` : `<div class="q-name">${esc(i.name)}</div>`}<div class="q-left">เหลือ <b>${fmtQ(i.qty)}</b> ${esc(i.unit)}${i.qty <= 0 ? " · หมด" : i.low ? " · ใกล้หมด" : ""}</div>${i.pending ? `<div class="q-pend">รออนุมัติ ${i.pending} รายการ</div>` : ""}
+      return `<div class="q-item ${cls} ${inC ? "sel " + mode : ""} ${inC && mode === "in" ? "wide" : ""}" data-qi="${i.id}">${i.photoV ? `<div class="q-head"><span class="q-ph" style="background-image:url('${stockPhoto(i)}')"></span><div class="q-name">${esc(i.name)}</div></div>` : `<div class="q-name">${esc(i.name)}</div>`}<div class="q-left">เหลือ ${qtyTxt(i, i.qty, 1)}${i.qty <= 0 ? " · หมด" : i.low ? " · ใกล้หมด" : ""}</div>${i.pending ? `<div class="q-pend">รออนุมัติ ${i.pending} รายการ</div>` : ""}
         ${inC ? `<div class="q-edit" data-step><div class="q-step"><button type="button" data-dec>−</button><input inputmode="decimal" value="${cart[i.id]}" data-qin><button type="button" data-inc>+</button></div>
           ${(i.units || []).length ? `<div class="q-unit">${unitSel(i, cu[i.id], "data-qu")}</div>` : ""}
           ${mode === "in" ? `<label class="q-price"><span>ราคา / <i data-pu>${esc(cu[i.id] || i.unit)}</i></span><input inputmode="decimal" data-qp value="${st.cp[i.id] !== undefined ? esc(st.cp[i.id]) : ""}" placeholder="${fmt(r2(i.avgCost * fu(i, cu[i.id])))}"></label>` : ""}
@@ -1323,7 +1332,7 @@ async function stockQuick(c, st, self) {
   $("[data-cartgo]", body).onclick = () => {
     const ids = Object.keys(cart);
     const rows = ids.map(id => { const i = act.find(x => x.id === id), f = fu(i, cu[id]), u = cu[id] || i.unit, q = num(cart[id]);
-      return `<div class="cf-row"><div class="grow"><div class="bold">${esc(i.name)}</div><div class="small muted">คงเหลือ ${fmtQ(i.qty)} ${esc(i.unit)}${f !== 1 ? ` · ${fmtQ(q)} ${esc(u)} = ${fmtQ(q * f)} ${esc(i.unit)}` : ""}</div></div>
+      return `<div class="cf-row"><div class="grow"><div class="bold">${esc(i.name)}</div><div class="small muted">คงเหลือ ${qtyTxt(i, i.qty)}${f !== 1 ? ` · ${fmtQ(q)} ${esc(u)} = ${fmtQ(q * f)} ${esc(i.unit)}` : ""}</div></div>
         <div class="cf-q"><b>${fmtQ(q)}</b> ${esc(u)}${mode === "in" ? `<div class="small muted">@ ${fmt(priceOf(i))} = <b>${fmt(q * priceOf(i))}</b></div>` : ""}</div></div>`; }).join("");
     const m = openModal({ title: (mode === "out" ? "ยืนยันเบิกของ " : mode === "in" ? "ยืนยันรับเข้า " : mode === "xfer" ? "โยกของไปสาขาอื่น " : "ยืนยันของเสีย ") + ids.length + " รายการ", body: `${mode === "xfer" ? `<label class="field" style="margin-bottom:12px"><span>ไปสาขา <em>*</em></span><select class="input" name="to"><option value="">กำลังโหลด…</option></select></label>` : ""}<div class="q-confirm">${rows}</div>
       ${mode === "in" ? `<div class="cf-total">รวมมูลค่า <b>${baht(totalIn())}</b></div>` : ""}
@@ -1359,12 +1368,17 @@ async function stockShop(c, st, self) {
   const pos = d.pos, pend = pos.filter(p => p.status === "pending"), appr = pos.filter(p => p.status === "approved"), closed = pos.filter(p => !["pending", "approved"].includes(p.status));
   const catOf = x => x.category || NOCAT, order = listNames("stock_category");
   const sortCats = arr => [...new Set(arr.map(catOf))].sort((a, b) => { const ia = order.indexOf(a), ib = order.indexOf(b); return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib) || a.localeCompare(b, "th"); });
-  const defQty = x => { if (x.qty) return x.qty; if (!boss) return ""; if (x.kind === "auto") return Math.max(1, Math.ceil(x.minQty * 2 - x.left)); return 1; }; // พนักงาน: ช่องว่างให้ใส่จำนวนเอง
-  const unitOfSel = x => st.selU[x.id] || x.buyUnit || x.unit || (itemOf(x) || {}).unit || "";
+  // v3.8.1 หน่วยสั่งซื้อ: ใช้หน่วยที่ตั้งไว้ (สั่งซื้อ / แสดงคงเหลือ) — แถวเดิมที่บันทึกเป็นหน่วยหลักจะแปลงให้
+  const rowU = x => { const it = itemOf(x) || (x.kind === "auto" ? x : null);
+    if (x.kind === "auto") return (it && prefRaw(it, "buy")) || x.buyUnit || x.unit || "";
+    if (it && (!x.unit || x.unit === it.unit)) { const p = prefRaw(it, "buy"); if (p) return p; } return x.unit || (it || {}).unit || ""; };
+  const toU = (x, baseQty) => { const it = itemOf(x) || x, f = ufOf(it, rowU(x)); if (!(f > 0) || f === 1) return baseQty; const v = baseQty / f; return f > 1 ? Math.max(1, Math.ceil(v - 1e-9)) : Math.round(v * 100) / 100; };
+  const defQty = x => { if (x.qty) return x.unit && x.unit !== rowU(x) ? toU(x, x.qty * ufOf(itemOf(x) || x, x.unit)) : x.qty; if (!boss) return ""; if (x.kind === "auto") return toU(x, Math.max(1, Math.ceil(x.minQty * 2 - x.left))); return 1; }; // พนักงาน: ช่องว่างให้ใส่จำนวนเอง
+  const unitOfSel = x => st.selU[x.id] || rowU(x);
   const estOf = x => { const it = itemOf(x); return boss && it ? r2(it.avgCost * ufOf(it, unitOfSel(x))) : 0; };
   const info = x => { const it = itemOf(x);
-    if (x.kind === "auto") return `<span class="chip warn plain">ใกล้หมด</span> เหลือ ${fmtQ(x.left)} ${esc(x.unit)} · จุดสั่งซื้อ ${fmtQ(x.minQty)}`;
-    return (it ? `เหลือ ${fmtQ(it.qty)} ${esc(it.unit)}` : `<span class="muted">ของนอกสต็อก</span>`) + (x.note ? " · " + esc(x.note) : "") + ` · เพิ่มโดย ${esc(x.createdBy)}`; };
+    if (x.kind === "auto") { const ii = it || x; return `<span class="chip warn plain">ใกล้หมด</span> เหลือ ${qtyTxt(ii, x.left)} · จุดสั่งซื้อ ${qtyTxt(ii, x.minQty)}`; }
+    return (it ? `เหลือ ${qtyTxt(it, it.qty)}` : `<span class="muted">ของนอกสต็อก</span>`) + (x.note ? " · " + esc(x.note) : "") + ` · เพิ่มโดย ${esc(x.createdBy)}`; };
   const rowH = x => { const on = st.sel[x.id] != null, it = itemOf(x);
     return `<div class="sh-row ${on ? "on" : ""}" data-sr="${x.id}"><button type="button" class="sh-box ${on ? "sel" : ""}" data-pick="${x.id}" ${ed ? "" : "disabled"}>${on ? "✓" : ""}</button>
       ${it && it.photoV ? `<span class="sh-img" data-pick3="${x.id}" style="background-image:url('${stockPhoto(it)}')"></span>` : `<span class="sh-img ph" data-pick3="${x.id}">${esc((x.name || "?").slice(0, 2))}</span>`}
@@ -1581,7 +1595,7 @@ function shopBuyModal(x, it, after) {
   const isStock = !!it;
   const defU = isStock ? (x.unit && unitsOf(it).some(u => u.n === x.unit) ? x.unit : it.unit) : (x.unit || "");
   const m = openModal({ title: "ซื้อแล้ว · " + esc(x.name), body: `
-    ${isStock ? `<div class="muted small" style="margin-bottom:10px">คงเหลือในสต็อก ${fmtQ(it.qty)} ${esc(it.unit)}${unitsHint(it) ? " · " + esc(unitsHint(it)) : ""}${it.avgCost ? " · ทุนเฉลี่ย " + fmt(it.avgCost) + " / " + esc(it.unit) : ""}</div>` : `<div class="muted small" style="margin-bottom:10px">ของนี้ไม่ได้อยู่ในสต็อก — จะติ๊กว่าซื้อแล้วอย่างเดียว (จำนวน/ราคาไม่บังคับ)</div>`}
+    ${isStock ? `<div class="muted small" style="margin-bottom:10px">คงเหลือในสต็อก ${qtyTxt(it, it.qty)}${unitsHint(it) ? " · " + esc(unitsHint(it)) : ""}${it.avgCost ? " · ทุนเฉลี่ย " + fmt(it.avgCost) + " / " + esc(it.unit) : ""}</div>` : `<div class="muted small" style="margin-bottom:10px">ของนี้ไม่ได้อยู่ในสต็อก — จะติ๊กว่าซื้อแล้วอย่างเดียว (จำนวน/ราคาไม่บังคับ)</div>`}
     <div class="grid g2"><div class="field"><span style="display:block;font-size:13px;color:var(--text-2);margin-bottom:5px;font-weight:500">จำนวนที่ซื้อ ${isStock ? "<em>*</em>" : ""}</span><div class="row" style="gap:6px"><input class="input num grow" name="qty" inputmode="decimal" value="${x.qty || ""}" placeholder="0">${isStock ? unitSel(it, defU, 'name="unit" style="width:auto"') : `<input class="input" name="unit" style="width:90px" value="${esc(defU)}" placeholder="หน่วย">`}</div></div>
       <label class="field"><span>ราคาต่อ <span data-pu>${esc(defU || "หน่วย")}</span> (บาท)</span><input class="input num" name="price" inputmode="decimal" placeholder="${isStock ? fmt(it.avgCost * ufOf(it, defU)) : "0.00"}"></label></div>
     <div class="info-box" style="margin-top:10px" data-sum></div>
@@ -1619,7 +1633,7 @@ function shopAddModal(items, rows, after) {
     if (!pick) bindCatPicker(el); };
   const drawList = () => { const q = $("[data-aq]", el).value.trim().toLowerCase();
     const list = act.filter(i => !q || (i.name + " " + i.sku + " " + i.category).toLowerCase().includes(q)).slice(0, 60);
-    $("[data-alist]", el).innerHTML = list.length ? list.map(i => `<button type="button" class="sp-item ${pick && pick.id === i.id ? "on" : ""}" data-ai="${i.id}" ${inList.has(i.id) ? "disabled" : ""}>${i.photoV ? `<span class="sp-ph" style="background-image:url('${stockPhoto(i)}')"></span>` : `<span class="sp-ph">${icon("stock", "")}</span>`}<span class="sp-t"><b>${esc(i.name)}</b><span class="muted small">${esc(i.category || NOCAT)} · เหลือ ${fmtQ(i.qty)} ${esc(i.unit)}${i.low ? " · ใกล้หมด" : ""}</span></span><span class="sp-go">${inList.has(i.id) ? "อยู่ในลิสต์แล้ว" : pick && pick.id === i.id ? "✓" : "เลือก"}</span></button>`).join("")
+    $("[data-alist]", el).innerHTML = list.length ? list.map(i => `<button type="button" class="sp-item ${pick && pick.id === i.id ? "on" : ""}" data-ai="${i.id}" ${inList.has(i.id) ? "disabled" : ""}>${i.photoV ? `<span class="sp-ph" style="background-image:url('${stockPhoto(i)}')"></span>` : `<span class="sp-ph">${icon("stock", "")}</span>`}<span class="sp-t"><b>${esc(i.name)}</b><span class="muted small">${esc(i.category || NOCAT)} · เหลือ ${qtyTxt(i, i.qty)}${i.low ? " · ใกล้หมด" : ""}</span></span><span class="sp-go">${inList.has(i.id) ? "อยู่ในลิสต์แล้ว" : pick && pick.id === i.id ? "✓" : "เลือก"}</span></button>`).join("")
       : `<div class="muted small" style="padding:6px 2px">ไม่พบในสต็อก — เพิ่มเป็นของนอกสต็อกด้านล่างได้</div>`;
     $$("[data-ai]", el).forEach(b => { b.onclick = () => { pick = pick && pick.id === b.dataset.ai ? null : act.find(i => i.id === b.dataset.ai); drawList(); drawForm(); }; }); };
   $("[data-aq]", el).oninput = debounce(() => { pick = null; drawList(); drawForm(); }, 150);
@@ -1708,7 +1722,7 @@ BRANCH_PAGES.stock = { title: () => "สต็อกสินค้า", state: 
       const q = st.q.toLowerCase(); const rows = items.filter(i => (!q || (i.name + " " + i.sku).toLowerCase().includes(q)) && (!st.cat || i.category === st.cat) && (!st.low || (i.low && i.active)));
       $("[data-tbl]", c).innerHTML = rows.length ? `<table class="tbl"><thead><tr><th>สินค้า</th><th>หมวด</th><th class="num">คงเหลือ</th><th class="num">จุดสั่งซื้อ</th><th class="num">ต้นทุนเฉลี่ย/หน่วย</th><th class="num">มูลค่า</th><th>สถานะ</th></tr></thead><tbody>
         ${rows.map(i => `<tr class="click" data-id="${i.id}" style="${i.active ? "" : "opacity:.55"}"><td><div class="d-cell">${i.photoV ? `<span class="rthumb" style="background-image:url('${stockPhoto(i)}')"></span>` : ""}<div><div class="bold">${esc(i.name)}</div>${i.sku ? `<div class="muted small">${esc(i.sku)}</div>` : ""}</div></div></td><td class="small">${esc(i.category || "-")}</td>
-          <td class="num bold">${fmtQ(i.qty)} <span class="muted small">${esc(i.unit)}</span></td><td class="num muted">${i.minQty ? fmtQ(i.minQty) : "-"}</td><td class="num">${fmt(i.avgCost)}</td><td class="num">${fmt(i.value)}</td>
+          <td class="num bold">${qtyTxt(i, i.qty)}</td><td class="num muted">${i.minQty ? qtyTxt(i, i.minQty) : "-"}</td><td class="num">${fmt(i.avgCost)}</td><td class="num">${fmt(i.value)}</td>
           <td>${!i.active ? `<span class="chip">ปิดใช้งาน</span>` : i.qty <= 0 ? `<span class="chip bad">หมด</span>` : i.low ? `<span class="chip warn">ใกล้หมด</span>` : `<span class="chip good">ปกติ</span>`}${i.pending ? ` <span class="chip warn plain">รออนุมัติ ${i.pending}</span>` : ""}</td></tr>`).join("")}</tbody>
         <tfoot><tr><td colspan="5">รวม ${rows.length} รายการ</td><td class="num">${fmt(rows.reduce((a, i) => a + i.value, 0))}</td><td></td></tr></tfoot></table>` : emptyBox(items.length ? "ไม่พบสินค้า" : "ยังไม่มีสินค้า — กด “เพิ่มสินค้า” เพื่อเริ่มต้น", "stock");
       $$("tr[data-id]", c).forEach(tr => { tr.onclick = () => stockItemDetail(tr.dataset.id, () => self.render(c)); });
@@ -1876,9 +1890,9 @@ function stockItemModal(item, after) {
     $("[data-urows]", m.el).innerHTML = urows.map((u, k) => `<div class="u-row" data-k="${k}"><input class="input sm num u-a" data-ua value="${u.a === "" || u.a == null ? 1 : u.a}" inputmode="decimal"><input class="input sm" data-un value="${esc(u.n || "")}" placeholder="เช่น ถุง" autocomplete="off"><span>=</span><input class="input sm num" data-uf value="${u.b || ""}" inputmode="decimal" placeholder="2"><span class="u-base">${esc(base)}</span><button type="button" class="btn ghost sm icon" data-urm>${icon("trash")}</button></div>`).join("");
     $$(".u-row", m.el).forEach(r => { const k = +r.dataset.k; $("[data-un]", r).oninput = e => { urows[k].n = e.target.value; }; $("[data-uf]", r).oninput = e => { urows[k].b = e.target.value; }; $("[data-ua]", r).oninput = e => { urows[k].a = e.target.value; }; $("[data-urm]", r).onclick = () => { urows.splice(k, 1); drawU(); drawP(); }; }); };
   const prefs = { ...(item.unitPrefs || {}) };
-  const PL4 = [["out", "เบิก / ของเสีย"], ["in", "รับเข้า"], ["count", "ตรวจนับ"], ["buy", "สั่งซื้อ / รายการที่จะซื้อ"]];
+  const PL4 = [["show", "แสดงยอดคงเหลือเป็น"], ["out", "เบิก / ของเสีย"], ["in", "รับเข้า"], ["count", "ตรวจนับ"], ["buy", "สั่งซื้อ / รายการที่จะซื้อ"]];
   const drawP = () => { const base = $("[name=unit]", m.el).value.trim(), names = [base].concat(urows.map(u => String(u.n || "").trim())).filter(Boolean);
-    $("[data-prefs]", m.el).innerHTML = PL4.map(([k, l]) => `<label class="field"><span>${l}</span><select class="input" data-pk4="${k}">${names.map(n => opt(n, n + (n === base ? " (หน่วยหลัก)" : ""), n === (prefs[k] || base))).join("")}</select></label>`).join("");
+    $("[data-prefs]", m.el).innerHTML = PL4.map(([k, l]) => `<label class="field"><span>${l}</span><select class="input" data-pk4="${k}">${names.map(n => opt(n, n + (n === base ? " (หน่วยหลัก)" : ""), n === (prefs[k] || showU({ unit: base, units: urows.map(u => ({ n: String(u.n || "").trim() })), unitPrefs: prefs })))).join("")}</select></label>`).join("");
     $$("[data-pk4]", m.el).forEach(x => { x.onchange = () => { prefs[x.dataset.pk4] = x.value; }; }); };
   $("[data-urows]", m.el).addEventListener("change", drawP); $("[data-urows]", m.el).addEventListener("focusout", drawP);
   $("[name=unit]", m.el).addEventListener("change", drawP);
@@ -1898,8 +1912,8 @@ function stockItemModal(item, after) {
 async function stockItemDetail(id, after) {
   const it = (S.stockItems || await loadStockItems()).find(x => x.id === id); if (!it) return;
   const mv = (await bapi("GET", "/stock/moves?from=2000-01-01&to=2100-12-31&itemId=" + id)).moves;
-  const m = openModal({ title: esc(it.name), size: "xl", body: `${it.photoV ? `<div class="detail-ph" data-dph style="background-image:url('${stockPhoto(it)}')"></div>` : ""}<div class="pay-grid" style="margin-bottom:16px"><div class="mini-kpi"><div class="l">คงเหลือ</div><div class="v">${fmtQ(it.qty)} ${esc(it.unit)}</div></div><div class="mini-kpi"><div class="l">ต้นทุนเฉลี่ย/หน่วย</div><div class="v">${baht(it.avgCost)}</div></div>
-      <div class="mini-kpi"><div class="l">มูลค่าคงเหลือ</div><div class="v">${baht(it.value)}</div></div><div class="mini-kpi"><div class="l">จุดสั่งซื้อ</div><div class="v">${it.minQty ? fmtQ(it.minQty) + " " + esc(it.unit) : "-"}</div></div></div>
+  const m = openModal({ title: esc(it.name), size: "xl", body: `${it.photoV ? `<div class="detail-ph" data-dph style="background-image:url('${stockPhoto(it)}')"></div>` : ""}<div class="pay-grid" style="margin-bottom:16px"><div class="mini-kpi"><div class="l">คงเหลือ</div><div class="v">${qtyTxt(it, it.qty)}</div></div><div class="mini-kpi"><div class="l">ต้นทุนเฉลี่ย/หน่วย</div><div class="v">${baht(it.avgCost)}</div></div>
+      <div class="mini-kpi"><div class="l">มูลค่าคงเหลือ</div><div class="v">${baht(it.value)}</div></div><div class="mini-kpi"><div class="l">จุดสั่งซื้อ</div><div class="v">${it.minQty ? qtyTxt(it, it.minQty) : "-"}</div></div></div>
     ${unitsHint(it) ? `<div class="info-box" style="margin-bottom:12px">หน่วยอื่น: ${esc(unitsHint(it))} — รับเข้า/เบิกเป็นหน่วยเหล่านี้ได้ ระบบแปลงเป็น ${esc(it.unit)} ให้</div>` : ""}
     <div class="section-t">บัตรสต็อก (Stock Card)</div><div class="card tbl-wrap" data-mv>${movesTable(mv, false)}</div>`,
     foot: canEdit("stock") ? `<div class="left"><button class="btn danger" data-del>${icon("trash")} ลบสินค้า</button><button class="btn" data-act>${it.active ? "ปิดใช้งาน" : "เปิดใช้งาน"}</button>${S.adminToken ? `<button class="btn" data-cpy>${icon("copy")} คัดลอกไปสาขาอื่น</button>` : ""}</div><button class="btn" data-in>${icon("income")} รับเข้า</button><button class="btn" data-out>${icon("expense")} เบิกใช้</button><button class="btn primary" data-edit>${icon("edit")} แก้ไข</button>` : `<button class="btn" data-close>ปิด</button>` });
@@ -1938,13 +1952,13 @@ async function stockBatchModal(kind, preId, after) {
   const totalOf = () => sel.reduce((a, l) => { const it = items.find(i => i.id === l.id); const pr = l.price === "" ? it.avgCost * ufOf(it, l.unit) : num(l.price); return a + num(l.qty) * pr; }, 0);
   const drawTotal = () => { const t = $("[data-btotal]", el); if (t) t.textContent = sel.length ? "รวม " + baht(totalOf()) : ""; };
   const lineInfo = l => { const it = items.find(i => i.id === l.id), f = ufOf(it, l.unit), bq = num(l.qty) * f;
-    if (kind === "count") return l.qty === "" ? `ในระบบ ${fmtQ(it.qty)} ${esc(it.unit)}` : `ในระบบ ${fmtQ(it.qty)} → ต่าง <b class="${bq - it.qty < 0 ? "neg" : "pos"}">${bq - it.qty > 0 ? "+" : ""}${fmtQ(bq - it.qty)}</b> ${esc(it.unit)}`;
+    if (kind === "count") return l.qty === "" ? `ในระบบ ${qtyTxt(it, it.qty)}` : `ในระบบ ${fmtQ(it.qty)} → ต่าง <b class="${bq - it.qty < 0 ? "neg" : "pos"}">${bq - it.qty > 0 ? "+" : ""}${fmtQ(bq - it.qty)}</b> ${esc(it.unit)}`;
     if (kind === "in") { const pr = l.price === "" ? it.avgCost * f : num(l.price); return `${f !== 1 && l.qty !== "" ? `= ${fmtQ(bq)} ${esc(it.unit)} · ` : ""}${pr ? `ทุน ${fmt(pr / f)} / ${esc(it.unit)} · ` : ""}รวม <b>${fmt(num(l.qty) * pr)}</b>`; }
-    const over = bq > it.qty + 1e-9; return `${f !== 1 && l.qty !== "" ? `= ${fmtQ(bq)} ${esc(it.unit)} · ` : ""}<span class="${over ? "neg" : ""}">เหลือ ${fmtQ(it.qty)} ${esc(it.unit)}${over ? " — ไม่พอ" : ""}</span>`; };
+    const over = bq > it.qty + 1e-9; return `${f !== 1 && l.qty !== "" ? `= ${fmtQ(bq)} ${esc(it.unit)} · ` : ""}<span class="${over ? "neg" : ""}">เหลือ ${qtyTxt(it, it.qty)}${over ? " — ไม่พอ" : ""}</span>`; };
   const drawSel = () => {
     $("[data-seln]", el).textContent = sel.length ? `(${sel.length})` : "";
     $("[data-sel]", el).innerHTML = sel.length ? sel.map((l, k) => { const it = items.find(i => i.id === l.id); const f = ufOf(it, l.unit);
-      return `<div class="bt-row" data-k="${k}"><div class="bt-top">${it.photoV ? `<span class="q-ph" style="background-image:url('${stockPhoto(it)}')"></span>` : ""}<div class="grow"><b>${esc(it.name)}</b><div class="muted small">${esc(it.category || NOCAT)} · เหลือ ${fmtQ(it.qty)} ${esc(it.unit)}${unitsHint(it) ? " · " + esc(unitsHint(it)) : ""}</div></div><button type="button" class="btn ghost sm icon" data-brm title="เอาออก">${icon("x")}</button></div>
+      return `<div class="bt-row" data-k="${k}"><div class="bt-top">${it.photoV ? `<span class="q-ph" style="background-image:url('${stockPhoto(it)}')"></span>` : ""}<div class="grow"><b>${esc(it.name)}</b><div class="muted small">${esc(it.category || NOCAT)} · เหลือ ${qtyTxt(it, it.qty)}${unitsHint(it) ? " · " + esc(unitsHint(it)) : ""}</div></div><button type="button" class="btn ghost sm icon" data-brm title="เอาออก">${icon("x")}</button></div>
         <div class="bt-in"><input class="input num" data-bqty inputmode="decimal" value="${esc(l.qty)}" placeholder="${K.q}">${unitSel(it, l.unit, "data-bu")}
           ${kind === "in" ? `<span class="muted">×</span><input class="input num" data-bpr inputmode="decimal" value="${esc(l.price)}" placeholder="${fmt(it.avgCost * f)}" title="ราคาต่อ ${esc(l.unit)}"><span class="muted small" data-bpu>/ ${esc(l.unit || it.unit)}</span>` : ""}</div>
         ${kind === "in" ? (l.pack ? `<div class="pk-chip" data-bpk>📦 ${packTxt(l.pack)} <span class="pk-ed">แก้</span></div>` : `<button type="button" class="pk-add" data-bpk>${icon("plus")} หน่วยแพ็ค <span class="muted">(ถุง × กก.)</span></button>`) : ""}
@@ -1970,7 +1984,7 @@ async function stockBatchModal(kind, preId, after) {
     const groups = stockCats(show).map(n => ({ n, list: show.filter(i => (i.category || NOCAT) === n) }));
     $("[data-bgrid]", el).innerHTML = show.length ? groups.map(g => `<div class="q-gh">${esc(g.n)} <span>${g.list.length}</span></div><div class="q-grid">${g.list.map(i => { const on = sel.some(l => l.id === i.id);
       return `<button type="button" class="q-item bt-card ${i.qty <= 0 ? "out" : i.low ? "low" : ""} ${on ? "sel" : ""}" data-bi="${i.id}">${i.photoV ? `<div class="q-head"><span class="q-ph" style="background-image:url('${stockPhoto(i)}')"></span><div class="q-name">${esc(i.name)}</div></div>` : `<div class="q-name">${esc(i.name)}</div>`}
-        <div class="q-left">เหลือ <b>${fmtQ(i.qty)}</b> ${esc(i.unit)}</div><div class="q-tap">${on ? "✓ เลือกแล้ว" : "+ แตะเพื่อเพิ่ม"}</div></button>`; }).join("")}</div>`).join("") : emptyBox("ไม่พบสินค้า", "stock");
+        <div class="q-left">เหลือ ${qtyTxt(i, i.qty, 1)}</div><div class="q-tap">${on ? "✓ เลือกแล้ว" : "+ แตะเพื่อเพิ่ม"}</div></button>`; }).join("")}</div>`).join("") : emptyBox("ไม่พบสินค้า", "stock");
     $$("[data-bi]", el).forEach(b => { b.onclick = () => { const id = b.dataset.bi; const k = sel.findIndex(l => l.id === id);
       if (k < 0) { add(id); drawSel(); drawGrid(); const rows = $$(".bt-row", el); const r = rows[rows.length - 1]; if (r) { r.scrollIntoView({ block: "center", behavior: "smooth" }); setTimeout(() => $("[data-bqty]", r).focus({ preventScroll: true }), 250); } }
       else { const r = $$(".bt-row", el)[k]; if (r) { r.scrollIntoView({ block: "center", behavior: "smooth" }); r.classList.add("flash"); setTimeout(() => r.classList.remove("flash"), 800); } } }; });
@@ -1989,11 +2003,11 @@ async function stockMoveModal(kind, itemId, after) {
   const items = (await loadStockItems()).filter(i => i.active);
   if (!items.length) return toast("ยังไม่มีสินค้า — เพิ่มสินค้าก่อน", "bad");
   const lines = [{ itemId: itemId || "", qty: "", unitCost: "" }];
-  const itemOpts = sel => `<option value="">— เลือกสินค้า —</option>` + items.map(i => opt(i.id, i.name + " · เหลือ " + fmtQ(i.qty) + " " + i.unit, i.id === sel)).join("");
+  const itemOpts = sel => `<option value="">— เลือกสินค้า —</option>` + items.map(i => opt(i.id, i.name + " · เหลือ " + qtyTxt(i, i.qty).replace(/<[^>]+>/g, ""), i.id === sel)).join("");
   const lineRow = (l, i) => { const it = items.find(x => x.id === l.itemId); return `<tr data-i="${i}"><td class="c-name"><select class="input sm" data-f="itemId">${itemOpts(l.itemId)}</select></td>
     <td style="width:130px"><input class="input sm num" data-f="qty" value="${esc(l.qty)}" inputmode="decimal" placeholder="${kind === "count" ? "ยอดนับจริง" : "จำนวน"}"></td>
     ${kind === "in" ? `<td style="width:130px"><input class="input sm num" data-f="unitCost" value="${esc(l.unitCost)}" inputmode="decimal" placeholder="${it ? fmt(it.avgCost) : "0.00"}"></td>` : ""}
-    <td class="small muted" style="width:150px;padding-top:12px" data-info>${it ? (kind === "count" ? "ในระบบ " + fmtQ(it.qty) + (l.qty !== "" ? ` → ต่าง <b>${fmtQ(num(l.qty) - it.qty)}</b>` : "") : "คงเหลือ " + fmtQ(it.qty) + " " + esc(it.unit)) : ""}</td>
+    <td class="small muted" style="width:150px;padding-top:12px" data-info>${it ? (kind === "count" ? "ในระบบ " + fmtQ(it.qty) + (l.qty !== "" ? ` → ต่าง <b>${fmtQ(num(l.qty) - it.qty)}</b>` : "") : "คงเหลือ " + qtyTxt(it, it.qty)) : ""}</td>
     <td style="width:36px"><button class="btn ghost sm icon" data-rm>${icon("trash")}</button></td></tr>`; };
   const m = openModal({ title: MOVE[kind].th + "สินค้า", size: "lg", sticky: true, body: `
     ${kind === "in" ? `<div class="info-box" style="margin-bottom:14px">ใช้สำหรับรับของเข้าที่ไม่ได้บันทึกเป็นรายจ่าย (เช่น ยอดยกมา โอนจากที่อื่น) — ถ้าซื้อของ แนะนำให้บันทึกที่ “รายจ่าย” แล้วผูกสต็อก จะได้ทั้งบัญชีและสต็อกในครั้งเดียว</div>` : ""}
@@ -4204,7 +4218,7 @@ const ALERT_VIEW = {
     $$("[data-hd]", box).forEach(b => { b.onclick = () => withBtn(b, async () => { await bapi("POST", "/pos/help/" + b.dataset.hd + "/done"); toast("ปิดงานแล้ว"); re(); }).catch(() => {}); }); },
   lowStock: async (box, re) => { const its = (await bapi("GET", "/stock/items")).items.filter(i => i.active !== false && i.minQty > 0 && i.qty <= i.minQty && !i.noAlert);
     const sh = await bapi("GET", "/shopping").catch(() => ({ items: [] })); const inList = new Set(sh.items.filter(x => x.status === "open" && x.itemId).map(x => x.itemId));
-    box.innerHTML = its.length ? `<div class="muted small" style="margin-bottom:8px">เพิ่มเข้า “รายการที่จะซื้อ” ของสาขา หรือกดปิดแจ้งเตือนถ้าไม่ต้องเติมแล้ว</div>` + its.map(i => `<div class="al-card row wrap" style="gap:8px"><div class="grow"><b>${esc(i.name)}</b><div class="small muted">เหลือ <b class="neg">${fmtQ(i.qty)} ${esc(i.unit)}</b> · จุดสั่งซื้อ ${fmtQ(i.minQty)}</div></div>
+    box.innerHTML = its.length ? `<div class="muted small" style="margin-bottom:8px">เพิ่มเข้า “รายการที่จะซื้อ” ของสาขา หรือกดปิดแจ้งเตือนถ้าไม่ต้องเติมแล้ว</div>` + its.map(i => `<div class="al-card row wrap" style="gap:8px"><div class="grow"><b>${esc(i.name)}</b><div class="small muted">เหลือ <span class="neg">${qtyTxt(i, i.qty, 1)}</span> · จุดสั่งซื้อ ${qtyTxt(i, i.minQty)}</div></div>
       ${inList.has(i.id) ? `<span class="chip good plain">อยู่ในรายการที่จะซื้อแล้ว</span>` : `<button class="btn sm primary" data-lsadd="${i.id}">+ รายการที่จะซื้อ</button>`}<button class="btn sm ghost" data-lsoff="${i.id}">ปิดแจ้งเตือน</button></div>`).join("") : emptyBox("ไม่มีสินค้าใกล้หมดแล้ว 👍", "check");
     $$("[data-lsadd]", box).forEach(b => { b.onclick = () => withBtn(b, async () => { await bapi("POST", "/shopping", { itemId: b.dataset.lsadd }); toast("เพิ่มในรายการที่จะซื้อแล้ว"); re(); }).catch(() => {}); });
     $$("[data-lsoff]", box).forEach(b => { b.onclick = () => withBtn(b, async () => { await bapi("PUT", "/stock/items/" + b.dataset.lsoff + "/alert", { off: true }); toast("ปิดแจ้งเตือนแล้ว (จะแจ้งใหม่เมื่อเติมของ)"); re(); }).catch(() => {}); }); },

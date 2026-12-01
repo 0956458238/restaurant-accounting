@@ -895,3 +895,4 @@ input[data-dv], select[data-dv] { background: #eef1f5 !important; color: #5b6578
 .pk-kinds { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; } .pk-kind { display: flex; align-items: center; gap: 8px; padding: 10px; border: 1px solid #dfe4ec; border-radius: 10px; cursor: pointer; font-size: 14px; }
 .pk-kind:has(input:checked) { border-color: #1f6feb; background: #eef4ff; } @media (max-width: 560px) { .pk-kinds { grid-template-columns: 1fr; } }
 .pt-tbl td:first-child { min-width: 150px; } .pt-tbl td:nth-child(2) .chip { white-space: nowrap; }
+.q-base { font-size: 11.5px; color: var(--muted); font-weight: 400; white-space: nowrap; }
