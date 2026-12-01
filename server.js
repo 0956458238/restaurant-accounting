@@ -13,7 +13,7 @@ const crypto = require("crypto");
 const { Pool } = require("pg");
 
 const PORT = Number(process.env.PORT) || 3000;
-const BUILD_ID = "3.9.1";
+const BUILD_ID = "3.9.2";
 const INIT_ADMIN_USER = String(process.env.ADMIN_USER || "admin").trim();
 const INIT_ADMIN_PASS = String(process.env.ADMIN_PASS || "admin1234");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -5399,9 +5399,12 @@ route("GET", B + "/advances", async ctx => {
 route("GET", B + "/advances/open", async ctx => {
   await needBranch(ctx, ["payroll", "advance"], "view");
   const eid = str(ctx.query.employeeId, 100), runId = str(ctx.query.runId, 100);
-  const rows = (await pool.query("SELECT * FROM advances WHERE branch_id=$1 AND employee_id=$2 AND status='approved' ORDER BY req_date, created_at", [ctx.branch.id, eid])).rows;
+  const rows = (await pool.query("SELECT a.*, p.period AS run_period FROM advances a LEFT JOIN payroll_runs p ON p.id=a.payroll_run_id WHERE a.branch_id=$1 AND a.employee_id=$2 AND a.status IN ('approved','pending') ORDER BY a.req_date, a.created_at", [ctx.branch.id, eid])).rows;
   const ded = await advDeducted(rows.map(r => r.id), runId || null);
-  return { advances: rows.map(r => ({ ...advOut(r), deducted: r2(ded[r.id] || 0), remaining: r2(Number(r.amount) - (ded[r.id] || 0)) })).filter(a => a.remaining > 0.004) };
+  const all = rows.map(r => ({ ...advOut(r), deducted: r2(ded[r.id] || 0), remaining: r2(Number(r.amount) - (ded[r.id] || 0)) }));
+  // v3.9.2 แสดงรายการที่ยังหักไม่ได้ พร้อมเหตุผล (รออนุมัติ / หักครบแล้ว)
+  return { advances: all.filter(a => a.status === "approved" && (!a.payrollRunId || a.payrollRunId === runId) && a.remaining > 0.004),
+    others: all.filter(a => a.status === "pending" || (a.payrollRunId && a.payrollRunId !== runId) || a.remaining <= 0.004).slice(-10).map(a => ({ ...a, why: a.status === "pending" ? "pending" : "done" })) };
 });
 // รูปแนบของคำขอเบิกเงิน → คัดลอกเข้าเอกสารรายจ่ายเมื่ออนุมัติ
 async function attFilesAdd(ctx, kind, ownerId, list) {
