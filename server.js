@@ -13,7 +13,7 @@ const crypto = require("crypto");
 const { Pool } = require("pg");
 
 const PORT = Number(process.env.PORT) || 3000;
-const BUILD_ID = "3.8.0";
+const BUILD_ID = "3.8.1";
 const INIT_ADMIN_USER = String(process.env.ADMIN_USER || "admin").trim();
 const INIT_ADMIN_PASS = String(process.env.ADMIN_PASS || "admin1234");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -4021,7 +4021,7 @@ route("GET", B + "/summary", async ctx => {
   const due = await pool.query(`SELECT id, type, doc_no, rec_date, party, description, total, due_date, payment_channel FROM records
     WHERE branch_id=$1 AND due_date IS NOT NULL AND due_date<>'' AND settled_at IS NULL AND rec_date<=$2 ORDER BY due_date ASC LIMIT 200`, [bid, todayBkk()]);
   const stock = await pool.query("SELECT COUNT(*)::int AS n, COALESCE(SUM(qty*avg_cost),0)::float AS v, SUM(CASE WHEN qty<=min_qty AND min_qty>0 THEN 1 ELSE 0 END)::int AS low FROM stock_items WHERE branch_id=$1 AND active=TRUE", [bid]);
-  const lowItems = await pool.query("SELECT id, name, qty, min_qty, unit FROM stock_items WHERE branch_id=$1 AND active=TRUE AND min_qty>0 AND qty<=min_qty ORDER BY (qty/NULLIF(min_qty,0)) ASC LIMIT 8", [bid]);
+  const lowItems = await pool.query("SELECT id, name, qty, min_qty, unit, units, unit_prefs FROM stock_items WHERE branch_id=$1 AND active=TRUE AND min_qty>0 AND qty<=min_qty ORDER BY (qty/NULLIF(min_qty,0)) ASC LIMIT 8", [bid]);
   const emp = await pool.query("SELECT COUNT(*)::int AS c FROM employees WHERE branch_id=$1 AND active=TRUE", [bid]);
   const recent = await pool.query("SELECT * FROM records WHERE branch_id=$1 ORDER BY created_at DESC LIMIT 8", [bid]);
   Object.keys(tot).forEach(k => { tot[k] = r2(tot[k]); });
@@ -4061,7 +4061,7 @@ route("GET", B + "/summary", async ctx => {
     incomeByPayment: arr(pay.income), expenseByPayment: arr(pay.expense),
     due: due.rows.map(r => ({ id: r.id, type: r.type, docNo: r.doc_no, date: r.rec_date, party: r.party || "", description: r.description || "", total: Number(r.total), dueDate: r.due_date, paymentChannel: r.payment_channel || "" })),
     stock: { items: Number(stock.rows[0].n) || 0, value: r2(stock.rows[0].v), low: Number(stock.rows[0].low) || 0,
-      lowItems: lowItems.rows.map(r => ({ id: r.id, name: r.name, qty: Number(r.qty), minQty: Number(r.min_qty), unit: r.unit || "" })) },
+      lowItems: lowItems.rows.map(r => ({ id: r.id, name: r.name, qty: Number(r.qty), minQty: Number(r.min_qty), unit: r.unit || "", units: parseUnits(r.units), unitPrefs: parsePrefs(r.unit_prefs) })) },
     employees: Number(emp.rows[0].c) || 0, recent: recent.rows.filter(r => canSeeType(ctx, r.type)).map(r => recordOut(r)),
     accounts: can(ctx, "accounts", "view") ? (await computeAccounts(bid, from, to)).accounts : [] };
 });
@@ -4238,14 +4238,14 @@ function itemOut(r) {
     pending: Number(r.pending_count) || 0, units: parseUnits(r.units), noAlert: !!r.no_alert, unitPrefs: parsePrefs(r.unit_prefs) };
 }
 // v3.8 หน่วยที่ใช้ในแต่ละงาน: out=เบิก/ของเสีย, in=รับเข้า, count=ตรวจนับ, buy=สั่งซื้อ · lock=บังคับ (ห้ามเปลี่ยนตอนทำรายการ)
-const PREF_KEYS = ["out", "in", "count", "buy"];
+const PREF_KEYS = ["show", "out", "in", "count", "buy"];
 function parsePrefs(j) { let x = {}; try { x = JSON.parse(j || "{}") || {}; } catch (e) {} const o = {}; PREF_KEYS.forEach(k => { if (x[k]) o[k] = String(x[k]); }); if (x.lock) o.lock = true; return o; }
 function cleanPrefs(p, unit, units) {
   if (!p || typeof p !== "object") return null; const ok = new Set([unit].concat(units.map(u => u.n)).map(s => String(s || "").toLowerCase())), o = {};
   PREF_KEYS.forEach(k => { const u = str(p[k], 30); if (u && ok.has(u.toLowerCase())) o[k] = u; });
   if (p.lock && Object.keys(o).length) o.lock = true; return JSON.stringify(o);
 }
-const prefUnitOf = (it, k) => { const p = parsePrefs(it.unit_prefs); return p[k] || it.unit || ""; };
+const prefUnitOf = (it, k) => { const p = parsePrefs(it.unit_prefs); return p[k] || p.show || p.count || p.buy || p.out || p.in || it.unit || ""; };
 route("GET", B + "/stock/items", async ctx => {
   await needBranch(ctx, ["stock", "expense", "invest"], "view");
   const { rows } = await pool.query(`SELECT i.id, i.branch_id, i.sku, i.name, i.category, i.unit, i.min_qty, i.qty, i.avg_cost, i.active, i.note, i.created_at, i.updated_at, i.units, i.no_alert, i.unit_prefs, (i.photo IS NOT NULL AND i.photo<>'') AS has_photo,
@@ -4672,7 +4672,7 @@ route("GET", B + "/shopping", async ctx => {
     AND NOT EXISTS (SELECT 1 FROM shop_items s WHERE s.item_id=i.id AND s.status='open') ORDER BY category, name`, [ctx.branch.id])).rows;
   const boss = stockBoss(ctx); // พนักงานไม่เห็นราคา
   const pos = (await pool.query("SELECT * FROM purchase_orders WHERE branch_id=$1 AND (status IN ('pending','approved') OR created_at>=$2) ORDER BY created_at DESC LIMIT 40", [ctx.branch.id, now() - 7 * 86400000])).rows.map(poOut).map(p => poForViewer(p, ctx));
-  return { pos, boss: stockBoss(ctx), items: rows.map(r => shopOut(r, ctx)), suggest: low.map(i => ({ itemId: i.id, name: i.name, category: i.category || "", unit: i.unit || "", qty: Number(i.qty), minQty: Number(i.min_qty), avgCost: boss ? Number(i.avg_cost) : 0, units: parseUnits(i.units), buyUnit: prefUnitOf(i, "buy"), unitLock: !!parsePrefs(i.unit_prefs).lock })),
+  return { pos, boss: stockBoss(ctx), items: rows.map(r => shopOut(r, ctx)), suggest: low.map(i => ({ itemId: i.id, name: i.name, category: i.category || "", unit: i.unit || "", qty: Number(i.qty), minQty: Number(i.min_qty), avgCost: boss ? Number(i.avg_cost) : 0, units: parseUnits(i.units), buyUnit: prefUnitOf(i, "buy"), unitPrefs: parsePrefs(i.unit_prefs), unitLock: !!parsePrefs(i.unit_prefs).lock })),
     canApprove: !!ctx.perms.approve.stock };
 });
 route("POST", B + "/shopping", async ctx => {
