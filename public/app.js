@@ -1705,15 +1705,35 @@ function shopAddModal(items, rows, after) {
   const oc = m.close; m.close = () => { oc(); if (m._added) after(); }; $$("[data-close],[data-x]", el).forEach(b => { b.onclick = () => m.close(); });
 }
 function editMoveModal(mv, after) {
-  const isCount = mv.kind === "count";
+  const isCount = mv.kind === "count", isIn = mv.kind === "in", boss = approver("stock");
   const si = (S.stockItems || []).find(x => x.id === mv.itemId) || { unit: mv.unit, units: [] };
   const q0 = mv.inUnit ? mv.inQty : (isCount ? mv.counted : Math.abs(mv.qty));
+  const fOf = u => (u && u !== si.unit ? ufOf(si, u) : 1) || 1;
+  let curU = mv.inUnit || mv.unit;
+  const baseCost = mv.costFixed != null ? mv.costFixed : mv.unitCost; // ต่อหน่วยหลัก
+  const r2c = v => Math.round(v * 10000) / 10000;
   const m = openModal({ title: "แก้ไข" + MOVE[mv.kind].th + " · " + esc(mv.itemName), body: `<div class="muted small" style="margin-bottom:10px">บันทึกโดย ${esc(mv.createdBy)} · ${thDate(mv.date)} ${hm(mv.createdAt)}</div>
-    <div class="grid g2"><div class="field"><span style="display:block;font-size:13px;color:var(--text-2);margin-bottom:5px;font-weight:500">${isCount ? "ยอดที่นับได้" : "จำนวน"}</span><div class="row" style="gap:6px"><input class="input num grow" name="qty" inputmode="decimal" value="${q0}">${unitSel(si, mv.inUnit || mv.unit, 'data-eu style="width:auto"')}</div></div>
+    <div class="grid g2"><div class="field"><span style="display:block;font-size:13px;color:var(--text-2);margin-bottom:5px;font-weight:500">${isCount ? "ยอดที่นับได้" : "จำนวน"}</span><div class="row" style="gap:6px"><input class="input num grow" name="qty" inputmode="decimal" value="${q0}">${unitSel(si, curU, 'data-eu style="width:auto"')}</div></div>
+    ${boss ? `<label class="field"><span>วันที่</span><input class="input" type="date" name="date" value="${esc(mv.date)}"></label>` : ""}
+    ${boss ? (isIn ? `<label class="field"><span>ราคาต่อ <b data-pu>${esc(curU)}</b> (บาท)</span><input class="input num" name="price" inputmode="decimal" value="${r2c(mv.unitCost * fOf(curU))}"></label>`
+      : `<div class="field"><span style="display:block;font-size:13px;color:var(--text-2);margin-bottom:5px;font-weight:500">ต้นทุนต่อ <b data-pu>${esc(curU)}</b></span>
+        <div class="row" style="gap:8px"><input class="input num grow" name="price" inputmode="decimal" value="${r2c(baseCost * fOf(curU))}" ${mv.costFixed != null ? "" : "disabled"}><label class="check" style="white-space:nowrap"><input type="checkbox" data-fix ${mv.costFixed != null ? "checked" : ""}> กำหนดเอง</label></div>
+        <div class="field-hint" data-fifo>${mv.costFixed != null ? "ใช้ราคาที่กำหนดเอง" : "คิดอัตโนมัติแบบ FIFO (ล็อตเก่าสุดก่อน)"}</div></div>`) : ""}
     <label class="field"><span>หมายเหตุ</span><input class="input" name="note" value="${esc(mv.note)}"></label></div>
-    <div class="field-hint" style="margin-top:8px">การแก้ไขจะถูกบันทึกไว้ใน Log (จำนวนเดิม → ใหม่)</div>`,
+    ${boss ? `<div class="mv-tot" data-tot></div>` : ""}
+    <div class="field-hint" style="margin-top:8px">การแก้ไขจะถูกบันทึกไว้ใน Log (ค่าเดิม → ใหม่) · ระบบคำนวณยอดคงเหลือและต้นทุนใหม่ให้อัตโนมัติ</div>`,
     foot: `<div class="left"><button class="btn danger" data-del>${icon("trash")} ลบรายการนี้</button></div><button class="btn" data-close>ยกเลิก</button><button class="btn primary" data-ok>${icon("check")} บันทึก</button>` });
-  const ok = $("[data-ok]", m.el); ok.onclick = () => withBtn(ok, async () => { const eu = $("[data-eu]", m.el); await bapi("PUT", "/stock/moves/" + mv.id, { qty: num($("[name=qty]", m.el).value, NaN), unit: eu ? eu.value : undefined, note: $("[name=note]", m.el).value }); S.stockItems = null; m.close(); toast("แก้ไขแล้ว"); after(); }).catch(() => {});
+  const pIn = $("[name=price]", m.el), fix = $("[data-fix]", m.el), qIn = $("[name=qty]", m.el), eu = $("[data-eu]", m.el);
+  const tot = () => { const t = $("[data-tot]", m.el); if (!t || !pIn) return; const v = num(qIn.value, 0) * num(pIn.value, 0);
+    t.innerHTML = `${isIn ? "มูลค่ารับเข้า" : "มูลค่า" + MOVE[mv.kind].th}: <b>${baht(v)}</b>${!isIn && !(fix && fix.checked) ? ` <span class="muted small">(ประมาณ — ระบบคิด FIFO ใหม่ตอนบันทึก)</span>` : ""}`; };
+  if (isCount && $("[data-tot]", m.el)) $("[data-tot]", m.el).hidden = true;
+  if (eu) eu.onchange = () => { const nu = eu.value; if (pIn) pIn.value = r2c(num(pIn.value, 0) / fOf(curU) * fOf(nu)); curU = nu; $$("[data-pu]", m.el).forEach(x => { x.textContent = nu; }); tot(); };
+  if (fix) fix.onchange = () => { pIn.disabled = !fix.checked; $("[data-fifo]", m.el).textContent = fix.checked ? "ใช้ราคาที่กำหนดเอง (ยังตัดล็อตตามจำนวน)" : "คิดอัตโนมัติแบบ FIFO (ล็อตเก่าสุดก่อน)"; if (!fix.checked) pIn.value = r2c(mv.unitCost * fOf(curU)); tot(); };
+  [qIn, pIn].forEach(x => { if (x) x.oninput = tot; }); tot();
+  const ok = $("[data-ok]", m.el); ok.onclick = () => withBtn(ok, async () => {
+    const body = { qty: num(qIn.value, NaN), unit: eu ? eu.value : undefined, note: $("[name=note]", m.el).value };
+    if (boss) { body.date = $("[name=date]", m.el).value; if (isIn) body.price = num(pIn.value, NaN); else if (fix) { body.fixCost = fix.checked; if (fix.checked) body.price = num(pIn.value, NaN); } }
+    await bapi("PUT", "/stock/moves/" + mv.id, body); S.stockItems = null; m.close(); toast("แก้ไขแล้ว"); after(); }).catch(() => {});
   $("[data-del]", m.el).onclick = async () => { if (!await confirmBox("ลบ" + MOVE[mv.kind].th + " " + mv.itemName + " " + fmtQ(Math.abs(mv.qty)) + " " + mv.unit + "?" + (mv.status === "approved" ? "\nยอดคงเหลือจะถูกคืนกลับ" : ""), { danger: true, okText: "ลบ" })) return;
     try { await bapi("DELETE", "/stock/moves/" + mv.id); S.stockItems = null; m.close(); toast("ลบแล้ว"); after(); } catch (e) { toast(e.message, "bad"); } };
 }
@@ -1810,7 +1830,7 @@ function movesTable(mv, showItem) {
   return `<table class="tbl"><thead><tr><th>วันที่</th>${showItem ? "<th>สินค้า</th>" : ""}<th>ประเภท</th><th class="num">จำนวน</th><th class="num">ต้นทุน/หน่วย</th><th class="num">มูลค่า</th><th class="num">คงเหลือ</th><th>สถานะ</th><th>อ้างอิง / หมายเหตุ</th><th></th></tr></thead><tbody>
     ${mv.map(m => { const ap = m.status === "approved"; return `<tr style="${m.status === "rejected" ? "opacity:.6" : ""}"><td>${thDate(m.date, true)}</td>${showItem ? `<td class="bold">${esc(m.itemName)}</td>` : ""}<td><span class="chip ${m.xferDir ? "violet" : MOVE[m.kind].chip}">${m.xferDir === "out" ? "โยกออก" : m.xferDir === "in" ? "รับโยก" : MOVE[m.kind].th}</span>${m.xferDir ? `<div class="muted small">${m.xferDir === "out" ? "→ " : "← "}${esc(m.xferBranch)}</div>` : ""}</td>
       <td class="num bold ${m.qty < 0 ? "neg" : m.qty > 0 ? "pos" : ""}">${ap || m.kind !== "count" ? (m.qty > 0 ? "+" : "") + fmtQ(m.qty) : "±"} <span class="muted small">${esc(m.unit)}</span>${uNote(m)}${m.kind === "count" ? `<div class="muted small">นับได้ ${fmtQ(m.counted)}</div>` : ""}</td>
-      <td class="num">${ap || m.kind === "in" ? fmt(m.unitCost) : "-"}</td><td class="num">${ap ? fmt(m.amount) : "-"}</td><td class="num">${ap ? fmtQ(m.balance) : "-"}</td>
+      <td class="num">${ap || m.kind === "in" ? fmt(m.unitCost) + (m.costFixed != null ? ` <span class="chip plain" title="ต้นทุนกำหนดเอง">กำหนดเอง</span>` : "") : "-"}</td><td class="num">${ap ? fmt(m.amount) : "-"}</td><td class="num">${ap ? fmtQ(m.balance) : "-"}</td>
       <td><span class="chip ${MSTATUS[m.status][1]}">${MSTATUS[m.status][0]}</span>${m.status !== "pending" && m.approvedBy && !m.refRecordId ? `<div class="muted small">${esc(m.approvedBy)}</div>` : ""}${m.rejectReason ? `<div class="small neg">${esc(m.rejectReason)}</div>` : ""}</td>
       <td class="small">${m.docNo ? `<span class="doc">${esc(m.docNo)}</span> ` : ""}${esc(m.note)}<div class="muted">${esc(m.createdBy)}</div></td>
       <td style="white-space:nowrap">${m.status === "pending" && approver("stock") ? `<button class="btn sm primary" data-apmove="${m.id}">อนุมัติ</button> <button class="btn sm" data-rjmove="${m.id}">ไม่อนุมัติ</button>` : ""}${m.canEdit ? `<button class="btn ghost sm icon" data-editmv2="${m.id}" title="แก้ไข">${icon("edit")}</button>` : ""}${canDel(m) ? `<button class="btn ghost sm icon" data-delmove="${m.id}" title="ลบรายการ">${icon("trash")}</button>` : ""}</td></tr>`; }).join("")}</tbody></table>`;

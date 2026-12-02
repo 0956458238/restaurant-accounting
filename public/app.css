@@ -955,3 +955,4 @@ input[data-dv], select[data-dv] { background: #eef1f5 !important; color: #5b6578
 @media (max-width: 900px) { .disp-pay2 { grid-template-columns: 1fr; } .disp-body { padding: 16px; } .dsl { padding: 20px 18px 28px; } .dd-q { font-size: 96px; } }
 .disp-body:has(.disp-pay2) { grid-template-columns: minmax(0, 2.2fr) minmax(0, 1fr); }
 .pf-tile.nopin { opacity: .55; } .pf-tile .pf-av img { pointer-events: none; }
+.mv-tot { margin-top: 10px; padding: 10px 12px; background: var(--surface-2); border-radius: 10px; font-size: 14px; }
