@@ -13,7 +13,7 @@ const crypto = require("crypto");
 const { Pool } = require("pg");
 
 const PORT = Number(process.env.PORT) || 3000;
-const BUILD_ID = "3.9.4";
+const BUILD_ID = "3.9.5";
 const INIT_ADMIN_USER = String(process.env.ADMIN_USER || "admin").trim();
 const INIT_ADMIN_PASS = String(process.env.ADMIN_PASS || "admin1234");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -254,6 +254,7 @@ async function initDb() {
     CREATE INDEX IF NOT EXISTS idx_emp_files_emp ON emp_files(employee_id);
     ALTER TABLE stock_items ADD COLUMN IF NOT EXISTS units TEXT;
     ALTER TABLE stock_moves ADD COLUMN IF NOT EXISTS in_unit TEXT, ADD COLUMN IF NOT EXISTS in_qty NUMERIC, ADD COLUMN IF NOT EXISTS in_price NUMERIC;
+    ALTER TABLE stock_moves ADD COLUMN IF NOT EXISTS cost_fixed NUMERIC;
     CREATE TABLE IF NOT EXISTS shop_items (
       id TEXT PRIMARY KEY, branch_id TEXT NOT NULL, item_id TEXT, name TEXT NOT NULL, category TEXT, qty NUMERIC, unit TEXT, note TEXT,
       status TEXT NOT NULL DEFAULT 'open', bought_qty NUMERIC, bought_unit TEXT, bought_price NUMERIC, move_id TEXT, pending BOOLEAN DEFAULT FALSE,
@@ -4285,11 +4286,13 @@ function stockStep(cur, m) {
     add(q, unitCost); qty += q; last = unitCost; amount = r2(q * unitCost);
   } else if (m.kind === "count") {
     q = r4(Number(m.counted) - qty);
-    if (q < 0) { const cost = take(-q); unitCost = -q > 0 ? cost / -q : 0; amount = r2(-cost); }
+    if (q < 0) { const cost = take(-q); unitCost = -q > 0 ? cost / -q : 0; if (m.cost_fixed != null) unitCost = Number(m.cost_fixed); amount = r2(q * unitCost); }
     else { unitCost = L.length ? L[L.length - 1].c : last; if (q > 0) add(q, unitCost); amount = r2(q * unitCost); }
     qty = Number(m.counted);
   } else { // out / waste (qty เก็บเป็นค่าติดลบ)
-    const n = Math.abs(q), cost = take(n); unitCost = n > 0 ? cost / n : (L.length ? L[0].c : last); amount = r2(cost); qty = qty + q;
+    const n = Math.abs(q), cost = take(n); unitCost = n > 0 ? cost / n : (L.length ? L[0].c : last); amount = r2(cost);
+    if (m.cost_fixed != null) { unitCost = Number(m.cost_fixed); amount = r2(n * unitCost); } // v3.9.5 ราคาที่กำหนดเอง (ยังตัดล็อต FIFO ตามจำนวน)
+    qty = qty + q;
   }
   const lq = L.reduce((a, x) => a + x.q, 0), lv = L.reduce((a, x) => a + x.q * x.c, 0);
   const avg = lq > 1e-9 ? lv / lq : last;
@@ -4413,7 +4416,7 @@ function moveOut(m, ctx) {
     note: m.note || "", refRecordId: m.ref_record_id || "", docNo: m.doc_no || "", batchId: m.batch_id || "", createdBy: m.created_by || "", createdAt: Number(m.created_at),
     status: m.status || "approved", approvedBy: m.approved_by || "", approvedAt: Number(m.approved_at) || null, rejectReason: m.reject_reason || "", itemQty: m.item_qty == null ? null : Number(m.item_qty),
     xferDir: m.xfer_dir || "", xferBranch: m.xfer_branch || "",
-    inUnit: m.in_unit || "", inQty: m.in_qty == null ? null : Number(m.in_qty), inPrice: m.in_price == null ? null : Number(m.in_price),
+    inUnit: m.in_unit || "", inQty: m.in_qty == null ? null : Number(m.in_qty), inPrice: m.in_price == null ? null : Number(m.in_price), costFixed: m.cost_fixed == null ? null : Number(m.cost_fixed),
     canEdit: ctx ? moveEditable(ctx, m) : false };
 }
 route("GET", B + "/stock/moves", async ctx => {
@@ -4455,10 +4458,23 @@ route("PUT", B + "/stock/moves/:id", async ctx => {
     if (q > avail + 1e-9 && !ctx.body.allowNegative) throw bad("\"" + m.name + "\" คงเหลือ " + r4(avail) + " " + (m.unit || "") + " ไม่พอเบิก " + q);
   }
   const signed = m.kind === "in" ? q : m.kind === "count" ? 0 : -q;
-  await pool.query("UPDATE stock_moves SET qty=$1, counted=$2, note=$3, in_unit=$4, in_qty=$5 WHERE id=$6", [signed, m.kind === "count" ? q : null, ctx.body.note !== undefined ? str(ctx.body.note, 300) : m.note, uf.f !== 1 ? uf.unit : null, uf.f !== 1 ? qIn : null, m.id]);
-  if (m.kind === "in" && uf.f !== 1 && m.in_price != null) await pool.query("UPDATE stock_moves SET unit_cost=$1 WHERE id=$2", [r4(Number(m.in_price) / uf.f), m.id]);
+  const boss = !!(ctx.perms.full || ctx.perms.approve.stock), notes = [];
+  // v3.9.5 แก้วันที่ / ราคา (ผู้จัดการ/ผู้อนุมัติสต็อก) — ราคา = ต่อ "หน่วยที่เลือก"
+  let date = m.move_date; if (ctx.body.date && boss) { if (!isDate(ctx.body.date)) throw bad("วันที่ไม่ถูกต้อง"); date = ctx.body.date; if (date !== m.move_date) notes.push("วันที่ " + m.move_date + " → " + date); }
+  await pool.query("UPDATE stock_moves SET qty=$1, counted=$2, note=$3, in_unit=$4, in_qty=$5, move_date=$6 WHERE id=$7", [signed, m.kind === "count" ? q : null, ctx.body.note !== undefined ? str(ctx.body.note, 300) : m.note, uf.f !== 1 ? uf.unit : null, uf.f !== 1 ? qIn : null, date, m.id]);
+  const pr = ctx.body.price === "" || ctx.body.price == null ? null : num(ctx.body.price, NaN);
+  if (pr != null && !(pr >= 0)) throw bad("ราคาต้องเป็นตัวเลข 0 ขึ้นไป");
+  if (m.kind === "in") {
+    const base = pr != null && boss ? pr : (m.in_price != null ? Number(m.in_price) : Number(m.unit_cost) * (Number(m.in_qty) ? Math.abs(Number(m.qty)) / Number(m.in_qty) : 1));
+    if (pr != null && boss && r4(pr / uf.f) !== r4(Number(m.unit_cost))) notes.push("ราคา " + r2(Number(m.unit_cost)) + " → " + r2(pr / uf.f) + "/" + (m.unit || "หน่วย"));
+    await pool.query("UPDATE stock_moves SET unit_cost=$1, in_price=$2 WHERE id=$3", [r4(base / uf.f), uf.f !== 1 ? r4(base) : null, m.id]);
+  } else if (boss && ctx.body.fixCost !== undefined) {
+    const fc = ctx.body.fixCost && pr != null ? r4(pr / uf.f) : null;
+    if (String(fc) !== String(m.cost_fixed == null ? null : r4(Number(m.cost_fixed)))) notes.push(fc == null ? "ใช้ต้นทุน FIFO" : "ต้นทุนกำหนดเอง " + fc + "/" + (m.unit || "หน่วย"));
+    await pool.query("UPDATE stock_moves SET cost_fixed=$1 WHERE id=$2", [fc, m.id]);
+  }
   if (m.status === "approved") await recomputeItem(m.item_id);
-  await logActivity(ctx, "stock_move_edit", "แก้ไข" + MOVE_KINDS[m.kind] + " " + m.name + " จาก " + old + " เป็น " + q + " " + (m.unit || "") + " (รายการวันที่ " + m.move_date + ")", ctx.branch.id);
+  await logActivity(ctx, "stock_move_edit", "แก้ไข" + MOVE_KINDS[m.kind] + " " + m.name + " จาก " + old + " เป็น " + q + " " + (m.unit || "") + (notes.length ? " · " + notes.join(" · ") : "") + " (รายการวันที่ " + m.move_date + ")", ctx.branch.id);
   return { ok: true };
 });
 // สร้างการเคลื่อนไหวสต็อกหลายบรรทัด — ใช้ร่วมกันระหว่างหน้าสต็อก และ "รายการที่จะซื้อ"
