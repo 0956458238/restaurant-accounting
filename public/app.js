@@ -1778,6 +1778,20 @@ function shopAddModal(items, rows, after) {
   }).catch(() => {});
   const oc = m.close; m.close = () => { oc(); if (m._added) after(); }; $$("[data-close],[data-x]", el).forEach(b => { b.onclick = () => m.close(); });
 }
+// v3.9.8 เปลี่ยนการโยกเดิมเป็นแบบคิดเงิน (มูลค่าเริ่มต้น = ต้นทุน FIFO ที่ตัดออก · แก้ได้)
+async function xferChargeModal(xid, after) {
+  let x; try { x = await bapi("GET", "/stock/transfer/" + xid); } catch (e) { return toast(e.message, "bad"); }
+  if (x.charged) return toast("การโอนนี้คิดเงินไปแล้ว");
+  const amt = x.lines.map(l => l.fifo);
+  const m = openModal({ title: "💰 คิดเงินการโยกสต็อก", body: `<div class="info-box" style="margin-bottom:12px">โยกวันที่ <b>${thDate(x.date)}</b> · ระบบจะสร้าง <b>รายจ่าย</b> (ค้างจ่าย) ให้สาขาที่รับ และ <b>รายรับ</b> (ค้างรับ) ให้สาขาที่โอน ลงวันที่เดียวกับวันโยก${x.lines.some(l => l.inStatus === "pending") ? " · รายการที่สาขาปลายทางยังไม่อนุมัติ จะถูกรับเข้าสต็อกทันที" : ""}</div>
+    <div class="q-confirm">${x.lines.map((l, k) => `<div class="cf-row"><div class="grow"><div class="bold">${esc(l.name)}</div><div class="small muted">${l.inUnit ? fmtQ(l.inQty) + " " + esc(l.inUnit) + " = " : ""}${fmtQ(l.qty)} ${esc(l.unit)} · ต้นทุน FIFO ${baht(l.fifo)}</div></div>
+      <div class="xf-amt"><label><span>มูลค่าที่คิด (บาท)</span><input class="input num" inputmode="decimal" data-xa="${k}" value="${l.fifo}"></label></div></div>`).join("")}</div>
+    <div class="cf-total" data-tot></div>`, foot: `<button class="btn" data-close>ยกเลิก</button><button class="btn primary" data-ok>${icon("check")} สร้างเอกสาร</button>` });
+  const tot = () => { $("[data-tot]", m.el).innerHTML = `รวม <b>${baht(amt.reduce((a, v) => a + num(v, 0), 0))}</b>`; };
+  $$("[data-xa]", m.el).forEach(i => { i.oninput = () => { amt[Number(i.dataset.xa)] = i.value; tot(); }; }); tot();
+  const ok = $("[data-ok]", m.el); ok.onclick = () => withBtn(ok, async () => { const r = await bapi("POST", "/stock/transfer/" + xid + "/charge", { amounts: amt.map(v => num(v, NaN)) });
+    S.stockItems = null; m.close(); toast("สร้างเอกสารแล้ว " + r.docs.join(", ") + " · " + baht(r.total)); after && after(); }).catch(() => {});
+}
 function editMoveModal(mv, after) {
   const isCount = mv.kind === "count", isIn = mv.kind === "in", boss = approver("stock");
   const si = (S.stockItems || []).find(x => x.id === mv.itemId) || { unit: mv.unit, units: [] };
@@ -1907,7 +1921,7 @@ function movesTable(mv, showItem) {
       <td class="num">${ap || m.kind === "in" ? fmt(m.unitCost) + (m.costFixed != null ? ` <span class="chip plain" title="ต้นทุนกำหนดเอง">กำหนดเอง</span>` : "") : "-"}</td><td class="num">${ap ? fmt(m.amount) : "-"}</td><td class="num">${ap ? fmtQ(m.balance) : "-"}</td>
       <td><span class="chip ${MSTATUS[m.status][1]}">${MSTATUS[m.status][0]}</span>${m.status !== "pending" && m.approvedBy && !m.refRecordId ? `<div class="muted small">${esc(m.approvedBy)}</div>` : ""}${m.rejectReason ? `<div class="small neg">${esc(m.rejectReason)}</div>` : ""}</td>
       <td class="small">${m.docNo ? `<span class="doc">${esc(m.docNo)}</span> ` : ""}${esc(m.note)}<div class="muted">${esc(m.createdBy)}</div></td>
-      <td style="white-space:nowrap">${m.status === "pending" && approver("stock") ? `<button class="btn sm primary" data-apmove="${m.id}">อนุมัติ</button> <button class="btn sm" data-rjmove="${m.id}">ไม่อนุมัติ</button>` : ""}${m.canEdit ? `<button class="btn ghost sm icon" data-editmv2="${m.id}" title="แก้ไข">${icon("edit")}</button>` : ""}${canDel(m) ? `<button class="btn ghost sm icon" data-delmove="${m.id}" title="ลบรายการ">${icon("trash")}</button>` : ""}${m.xferId && approver("stock") && m.status === "approved" ? `<button class="btn ghost sm" data-xcancel="${m.xferId}" title="ยกเลิกการโอนทั้งชุด">${icon("x")} ยกเลิกโอน</button>` : ""}</td></tr>`; }).join("")}</tbody></table>`;
+      <td style="white-space:nowrap">${m.status === "pending" && approver("stock") ? `<button class="btn sm primary" data-apmove="${m.id}">อนุมัติ</button> <button class="btn sm" data-rjmove="${m.id}">ไม่อนุมัติ</button>` : ""}${m.canEdit ? `<button class="btn ghost sm icon" data-editmv2="${m.id}" title="แก้ไข">${icon("edit")}</button>` : ""}${canDel(m) ? `<button class="btn ghost sm icon" data-delmove="${m.id}" title="ลบรายการ">${icon("trash")}</button>` : ""}${m.xferId && approver("stock") && !m.xferCharged && m.status !== "rejected" ? `<button class="btn sm" data-xcharge="${m.xferId}" title="สร้างเอกสารรายรับ/รายจ่ายให้การโยกนี้">💰 คิดเงิน</button>` : ""}${m.xferId && m.xferCharged ? `<span class="chip good plain" title="มีเอกสารรายรับ/รายจ่ายแล้ว">คิดเงินแล้ว</span>` : ""}${m.xferId && approver("stock") && m.status === "approved" ? `<button class="btn ghost sm" data-xcancel="${m.xferId}" title="ยกเลิกการโอนทั้งชุด">${icon("x")} ยกเลิกโอน</button>` : ""}</td></tr>`; }).join("")}</tbody></table>`;
 }
 // อนุมัติ / ไม่อนุมัติ รายการสต็อก
 async function stockDecide(ids, ok, after) {
@@ -1975,6 +1989,7 @@ function bindPoApprove(root, pos, after) {
   });
 }
 function bindMoveDeletes(root, after) {
+  $$("[data-xcharge]", root).forEach(b => { b.onclick = () => xferChargeModal(b.dataset.xcharge, after); });
   $$("[data-xcancel]", root).forEach(b => { b.onclick = async () => { if (!await confirmBox("ยกเลิกการโอนสต็อกชุดนี้ทั้งหมด?\n• คืนสต็อกให้สาขาต้นทาง และตัดออกจากสาขาปลายทาง\n• ลบเอกสารรายรับ/รายจ่ายที่เกิดจากการโอน (ถ้ามี)", { danger: true, okText: "ยกเลิกการโอน" })) return;
     try { const r = await bapi("POST", "/stock/transfer/" + b.dataset.xcancel + "/cancel"); S.stockItems = null; toast("ยกเลิกการโอนแล้ว" + (r.docs.length ? " · ลบเอกสาร " + r.docs.join(", ") : "")); after(); } catch (e) { toast(e.message, "bad"); } }; });
   $$("[data-editmv2]", root).forEach(b => { b.onclick = () => editMoveModal((S._mvCache || []).find(m => m.id === b.dataset.editmv2), after); });
