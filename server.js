@@ -13,7 +13,7 @@ const crypto = require("crypto");
 const { Pool } = require("pg");
 
 const PORT = Number(process.env.PORT) || 3000;
-const BUILD_ID = "4.0.0";
+const BUILD_ID = "4.0.1";
 const INIT_ADMIN_USER = String(process.env.ADMIN_USER || "admin").trim();
 const INIT_ADMIN_PASS = String(process.env.ADMIN_PASS || "admin1234");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -3369,13 +3369,13 @@ route("GET", B + "/partners/summary", async ctx => {
       SUM(CASE WHEN type='income' AND rec_date BETWEEN $2 AND $3 THEN total ELSE 0 END)::float AS inc,
       SUM(CASE WHEN type<>'income' AND rec_date BETWEEN $2 AND $3 THEN total ELSE 0 END)::float AS exp,
       COUNT(*) FILTER (WHERE rec_date BETWEEN $2 AND $3)::int AS docs,
-      MAX(rec_date) FILTER (WHERE rec_date BETWEEN $2 AND $3) AS last_date,
+      MAX(rec_date) FILTER (WHERE rec_date BETWEEN $2 AND $3) AS last_date, BOOL_OR(COALESCE(source,'') IN ('','manual')) AS manual,
       SUM(CASE WHEN type='income' AND due_date IS NOT NULL AND due_date<>'' AND settled_at IS NULL THEN total-COALESCE(paid_amount,0) ELSE 0 END)::float AS ar,
       SUM(CASE WHEN type<>'income' AND due_date IS NOT NULL AND due_date<>'' AND settled_at IS NULL THEN total-COALESCE(paid_amount,0) ELSE 0 END)::float AS ap
     FROM records WHERE branch_id=$1 AND party IS NOT NULL AND trim(party)<>'' GROUP BY lower(trim(party))`, [ctx.branch.id, from, to])).rows;
   const ps = (await pool.query("SELECT * FROM partners WHERE branch_id=$1", [ctx.branch.id])).rows, byK = {}; ps.forEach(p => { byK[p.name.trim().toLowerCase()] = p; });
   const rows = agg.map(a => { const p = byK[a.k]; return { key: a.k, name: p ? p.name : a.name, partnerId: p ? p.id : "", kind: p ? p.kind : "", phone: p ? p.phone || "" : "", active: p ? p.active : true,
-    income: r2(a.inc), expense: r2(a.exp), docs: a.docs, lastDate: a.last_date || "", receivable: r2(a.ar), payable: r2(a.ap) }; });
+    income: r2(a.inc), expense: r2(a.exp), docs: a.docs, lastDate: a.last_date || "", receivable: r2(a.ar), payable: r2(a.ap), manual: !!a.manual }; });
   ps.filter(p => !agg.some(a => a.k === p.name.trim().toLowerCase())).forEach(p => rows.push({ key: p.name.trim().toLowerCase(), name: p.name, partnerId: p.id, kind: p.kind, phone: p.phone || "", active: p.active, income: 0, expense: 0, docs: 0, lastDate: "", receivable: 0, payable: 0 }));
   return { from, to, rows };
 });
@@ -3403,6 +3403,23 @@ route("GET", B + "/partners/detail", async ctx => {
     receivable: r2((open.find(o => o.type === "income") || {}).s || 0), payable: r2(open.filter(o => o.type !== "income").reduce((a, o) => a + o.s, 0)),
     categories: Object.values(cats).map(R2).sort((a, b) => b.amount - a.amount), items: Object.values(items).map(R2).sort((a, b) => b.amount - a.amount),
     records: recs.map(r => ({ id: r.id, type: r.type, docNo: r.doc_no, date: r.rec_date, description: r.description || "", category: r.category || "", total: Number(r.total), dueDate: r.due_date || "", settledAt: Number(r.settled_at) || null, paidAmount: Number(r.paid_amount) || 0, paymentChannel: r.payment_channel || "" })) };
+});
+// v4.0.1 นำชื่อในเอกสารรายรับ/รายจ่าย (ที่บันทึกเอง) ที่ยังไม่มีในคู่ค้า เข้าเป็นคู่ค้า · มีแต่รายรับ = ผู้ซื้อ · มีแต่รายจ่าย = ผู้ขาย · มีทั้งสอง = ทั้งสอง
+async function importPartners(bid, actor) {
+  const rows = (await pool.query(`SELECT lower(trim(party)) AS k, MIN(trim(party)) AS name, BOOL_OR(type='income') AS inc, BOOL_OR(type<>'income') AS exp FROM records
+    WHERE branch_id=$1 AND party IS NOT NULL AND trim(party)<>'' AND COALESCE(source,'') IN ('','manual') GROUP BY lower(trim(party))`, [bid])).rows;
+  const have = new Set((await pool.query("SELECT lower(trim(name)) AS k FROM partners WHERE branch_id=$1", [bid])).rows.map(r => r.k));
+  const added = [];
+  for (const r of rows) { if (have.has(r.k)) continue; const kind = r.inc && r.exp ? "both" : r.inc ? "buyer" : "seller";
+    await pool.query("INSERT INTO partners (id,branch_id,kind,name,contact,phone,tax_id,address,note,active,created_by,created_at,updated_at) VALUES ($1,$2,$3,$4,'','','','','นำเข้าจากเอกสารเดิม',TRUE,$5,$6,$6)", [uid(), bid, kind, r.name.slice(0, 150), actor, now()]);
+    added.push(r.name); }
+  return added;
+}
+route("POST", B + "/partners/import", async ctx => {
+  await needBranch(ctx, ["income", "expense", "invest"], "edit");
+  const added = await importPartners(ctx.branch.id, ctx.session.actor);
+  if (added.length) await logActivity(ctx, "partner_add", "นำเข้าคู่ค้าจากเอกสาร " + added.length + " ราย: " + added.slice(0, 20).join(", ") + (added.length > 20 ? " …" : ""), ctx.branch.id);
+  return { ok: true, added };
 });
 function partnerFields(b) {
   const name = str(b.name, 150); if (!name) throw bad("กรุณาใส่ชื่อคู่ค้า");
@@ -6500,6 +6517,10 @@ const server = http.createServer(async (req, res) => {
 
 initDb().then(async () => {
   const st = await getSettings();
+  if (st.partners_imported !== "1") { // v4.0.1 นำเข้าคู่ค้าจากเอกสารเดิมครั้งเดียว (ทุกสาขา)
+    const brs = (await pool.query("SELECT id FROM branches")).rows; let n = 0; for (const b of brs) n += (await importPartners(b.id, "ระบบ (นำเข้าอัตโนมัติ)")).length;
+    await setSetting("partners_imported", "1"); console.log("นำเข้าคู่ค้าจากเอกสารเดิม " + n + " ราย");
+  }
   if (st.cost_method !== "fifo") { // v3.9.4 เปลี่ยนเป็น FIFO → คำนวณต้นทุนทุกสินค้าใหม่ครั้งเดียว
     const its = (await pool.query("SELECT id FROM stock_items")).rows; for (const it of its) await recomputeItem(it.id);
     await setSetting("cost_method", "fifo"); console.log("FIFO: คำนวณต้นทุนใหม่ " + its.length + " รายการ");
