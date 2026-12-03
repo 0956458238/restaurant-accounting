@@ -13,7 +13,7 @@ const crypto = require("crypto");
 const { Pool } = require("pg");
 
 const PORT = Number(process.env.PORT) || 3000;
-const BUILD_ID = "3.9.7";
+const BUILD_ID = "3.9.8";
 const INIT_ADMIN_USER = String(process.env.ADMIN_USER || "admin").trim();
 const INIT_ADMIN_PASS = String(process.env.ADMIN_PASS || "admin1234");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -4479,7 +4479,9 @@ route("GET", B + "/stock/moves", async ctx => {
   if (["pending", "approved", "rejected"].includes(ctx.query.status)) { params.push(ctx.query.status); where += " AND m.status=$" + params.length; }
   const { rows } = await pool.query(`SELECT m.*, i.name AS item_name, i.unit, r.doc_no FROM stock_moves m JOIN stock_items i ON i.id=m.item_id LEFT JOIN records r ON r.id=m.ref_record_id
     WHERE ${where} ORDER BY m.move_date DESC, m.created_at DESC LIMIT 3000`, params);
-  return { from, to, moves: rows.map(m => moveOut(m, ctx)), canApprove: !!ctx.perms.approve.stock };
+  const xids = [...new Set(rows.map(m => m.xfer_id).filter(Boolean))];
+  const charged = new Set(xids.length ? (await pool.query("SELECT DISTINCT ref_id FROM records WHERE source='xfer' AND ref_id = ANY($1::text[])", [pgArr(xids)])).rows.map(r => r.ref_id) : []);
+  return { from, to, moves: rows.map(m => ({ ...moveOut(m, ctx), xferCharged: m.xfer_id ? charged.has(m.xfer_id) : undefined })), canApprove: !!ctx.perms.approve.stock };
 });
 // การเบิกล่าสุด (แสดงด้านบนหน้าสต็อก): วันนี้ + เมื่อวาน
 route("GET", B + "/stock/recent", async ctx => {
@@ -4596,6 +4598,51 @@ route("POST", B + "/stock/transfer/preview", async ctx => {
     const amount = r2(a.amount - b0); out.push({ itemId: it.id, qty: q, unitCost: q ? amount / q : 0, amount, pricePerUnit: r2(amount / num(l.qty, 1)) });
   }
   return { lines: out, total: r2(out.reduce((x, l) => x + l.amount, 0)) };
+});
+// v3.9.8 เปลี่ยนการโยกเดิม (ไม่คิดเงิน) เป็นแบบคิดเงิน: สร้างเอกสารรายรับ (ต้นทาง) + รายจ่าย (ปลายทาง) ย้อนหลังตามวันที่โอน
+route("GET", B + "/stock/transfer/:xid", async ctx => {
+  await needBranch(ctx, "stock", "view");
+  const mv = (await pool.query("SELECT m.*, i.name AS item_name, i.unit FROM stock_moves m JOIN stock_items i ON i.id=m.item_id WHERE m.xfer_id=$1 ORDER BY m.created_at", [ctx.params.xid])).rows;
+  if (!mv.some(m => m.branch_id === ctx.branch.id)) throw new HttpError(404, "ไม่พบรายการโอน");
+  const outs = mv.filter(m => m.xfer_dir === "out"), ins = mv.filter(m => m.xfer_dir === "in");
+  const charged = (await pool.query("SELECT COUNT(*)::int AS c FROM records WHERE source='xfer' AND ref_id=$1", [ctx.params.xid])).rows[0].c > 0;
+  return { xid: ctx.params.xid, charged, date: (outs[0] || mv[0]).move_date, from: (ins[0] || {}).xfer_branch || "", to: (outs[0] || {}).xfer_branch || "",
+    lines: outs.map((o, k) => ({ outId: o.id, inId: (ins[k] || {}).id || "", name: o.item_name, qty: Math.abs(Number(o.qty)), unit: o.unit || "", inUnit: o.in_unit || "", inQty: o.in_qty == null ? null : Number(o.in_qty), fifo: r2(Number(o.amount) || 0), inStatus: (ins[k] || {}).status || "" })) };
+});
+route("POST", B + "/stock/transfer/:xid/charge", async ctx => {
+  await needBranch(ctx, "stock", "edit");
+  if (!(ctx.perms.full || ctx.perms.approve.stock)) throw new HttpError(403, "สำหรับผู้จัดการ/ผู้อนุมัติสต็อก");
+  const xid = ctx.params.xid;
+  if ((await pool.query("SELECT 1 FROM records WHERE source='xfer' AND ref_id=$1", [xid])).rows[0]) throw bad("การโอนนี้คิดเงินไปแล้ว");
+  const mv = (await pool.query("SELECT m.*, i.name AS item_name, i.unit FROM stock_moves m JOIN stock_items i ON i.id=m.item_id WHERE m.xfer_id=$1 ORDER BY m.created_at", [xid])).rows;
+  const outs = mv.filter(m => m.xfer_dir === "out"), ins = mv.filter(m => m.xfer_dir === "in");
+  if (!outs.length || outs.length !== ins.length) throw bad("ข้อมูลการโอนไม่ครบ");
+  if (!mv.some(m => m.branch_id === ctx.branch.id)) throw new HttpError(404, "ไม่พบรายการโอน");
+  if (ins.some(m => m.status === "rejected")) throw bad("สาขาปลายทางไม่อนุมัติรับแล้ว");
+  const srcB = outs[0].branch_id, dstB = ins[0].branch_id, date = outs[0].move_date;
+  const bn = async id => (await pool.query("SELECT name FROM branches WHERE id=$1", [id])).rows[0].name;
+  const srcName = await bn(srcB), dstName = await bn(dstB);
+  const amounts = Array.isArray(ctx.body.amounts) ? ctx.body.amounts : [];
+  const L = outs.map((o, k) => { const a = amounts[k] === undefined || amounts[k] === "" || amounts[k] === null ? r2(Number(o.amount) || 0) : r2(num(amounts[k], NaN));
+    if (!(a >= 0)) throw bad("มูลค่าของ \"" + o.item_name + "\" ไม่ถูกต้อง"); return { o, i: ins[k], amt: a }; });
+  const total = r2(L.reduce((a, l) => a + l.amt, 0));
+  const pickCat = async (bid, kind, prefer) => { const X = (await pool.query("SELECT name FROM lists WHERE branch_id=$1 AND kind=$2 ORDER BY sort_order", [bid, kind])).rows.map(x => x.name); return X.find(n => prefer.some(k => n.includes(k))) || X[X.length - 1] || prefer[0]; };
+  const credit = async bid => ((await pool.query("SELECT name FROM lists WHERE branch_id=$1 AND kind='payment_channel' AND is_credit=TRUE ORDER BY sort_order", [bid])).rows.find(x => /ค้าง|เชื่อ/.test(x.name)) || {}).name || null;
+  const docs = [];
+  const mk = async (bid, type, party, cat, desc) => { const id = uid(), docNo = await nextDocNo(bid, type, date);
+    const items = L.map(l => { const q = l.i.in_qty != null ? Number(l.i.in_qty) : Number(l.i.qty); return { name: l.o.item_name, category: cat, qty: q, unit: l.i.in_unit || l.o.unit || "", price: q ? r4(l.amt / q) : 0, amount: l.amt }; });
+    await pool.query(`INSERT INTO records (id,branch_id,type,doc_no,rec_date,party,description,category,items_json,subtotal,discount_type,discount_value,discount,vat_mode,vat_amount,total,payment_channel,due_date,note,created_by,created_at,source,ref_id)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'baht',0,0,'none',0,$10,$11,$12,$13,$14,$15,'xfer',$16)`,
+      [id, bid, type, docNo, date, party, desc, cat, JSON.stringify(items), total, await credit(bid), date, "สร้างจากการโยกสต็อก (เปลี่ยนเป็นคิดเงินภายหลัง)", ctx.session.actor + (bid !== ctx.branch.id ? " (" + ctx.branch.name + ")" : ""), now(), xid]);
+    docs.push(docNo); return id; };
+  const expId = await mk(dstB, "expense", srcName, await pickCat(dstB, "expense_category", ["วัตถุดิบ"]), "รับโอนวัตถุดิบจาก " + srcName);
+  await mk(srcB, "income", dstName, await pickCat(srcB, "income_category", ["อื่น"]), "โอนวัตถุดิบให้ " + dstName);
+  for (const l of L) { const q = Math.abs(Number(l.i.qty)) || 1;
+    await pool.query("UPDATE stock_moves SET unit_cost=$1, in_price=$2, ref_record_id=$3, status='approved', approved_by=COALESCE(approved_by,$4), approved_at=COALESCE(approved_at,$5), note=replace(note,'รับโยกจาก','รับโอน (คิดเงิน) จาก') WHERE id=$6",
+      [r4(l.amt / q), l.i.in_qty != null && Number(l.i.in_qty) ? r4(l.amt / Number(l.i.in_qty)) : null, expId, ctx.session.actor, now(), l.i.id]);
+    await recomputeItem(l.i.item_id); }
+  for (const bid of [srcB, dstB]) await logActivity(ctx, "stock_xfer_charge", "เปลี่ยนการโยกสต็อก " + srcName + " → " + dstName + " เป็นแบบคิดเงิน ฿" + total.toFixed(2) + " (" + docs.join(", ") + ")", bid);
+  return { ok: true, total, docs };
 });
 // ยกเลิกการโอนทั้งชุด (คืนสต็อกต้นทาง ลบสต็อก + เอกสารรายรับ/รายจ่ายที่เกิดจากการโอน)
 route("POST", B + "/stock/transfer/:xid/cancel", async ctx => {
