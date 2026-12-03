@@ -13,7 +13,7 @@ const crypto = require("crypto");
 const { Pool } = require("pg");
 
 const PORT = Number(process.env.PORT) || 3000;
-const BUILD_ID = "3.9.8";
+const BUILD_ID = "3.9.9";
 const INIT_ADMIN_USER = String(process.env.ADMIN_USER || "admin").trim();
 const INIT_ADMIN_PASS = String(process.env.ADMIN_PASS || "admin1234");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -286,6 +286,8 @@ async function initDb() {
     ALTER TABLE users ADD COLUMN IF NOT EXISTS photo TEXT;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_hash TEXT;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS employee_id TEXT;
+    ALTER TABLE employees ADD COLUMN IF NOT EXISTS on_payroll BOOLEAN NOT NULL DEFAULT TRUE;
+    ALTER TABLE payroll_items ADD COLUMN IF NOT EXISTS day_from TEXT, ADD COLUMN IF NOT EXISTS day_to TEXT;
     ALTER TABLE stock_moves ADD COLUMN IF NOT EXISTS xfer_id TEXT, ADD COLUMN IF NOT EXISTS xfer_dir TEXT, ADD COLUMN IF NOT EXISTS xfer_branch TEXT;
     CREATE TABLE IF NOT EXISTS businesses (
       id TEXT PRIMARY KEY, name TEXT NOT NULL, address TEXT, tax_id TEXT, phone TEXT, logo TEXT, kind TEXT, sort_order BIGINT, created_at BIGINT);
@@ -5125,7 +5127,7 @@ route("POST", B + "/shopping/clear", async ctx => {
 /* ================= พนักงาน & เงินเดือน ================= */
 function empOut(r) {
   return { id: r.id, code: r.code || "", name: r.name, nickname: r.nickname || "", position: r.position || "", phone: r.phone || "", idCard: r.id_card || "",
-    bankName: r.bank_name || "", bankAccount: r.bank_account || "", startDate: r.start_date || "", payType: r.pay_type, rate: Number(r.rate), sso: !!r.sso, active: !!r.active, note: r.note || "",
+    bankName: r.bank_name || "", bankAccount: r.bank_account || "", startDate: r.start_date || "", payType: r.pay_type, rate: Number(r.rate), sso: !!r.sso, active: !!r.active, note: r.note || "", onPayroll: r.on_payroll !== false,
     hasPin: !!r.pin_hash, photoV: r.has_photo ? Number(r.photo_at) || 1 : 0 };
 }
 route("GET", B + "/employees", async ctx => {
@@ -5172,12 +5174,14 @@ function empFields(b) {
 route("POST", B + "/employees", async ctx => {
   await needBranch(ctx, "employees", "edit");
   const f = empFields(ctx.body); const id = uid();
+  const onPay = ctx.body.onPayroll !== false;
   if (!f.code) { const c = await pool.query("SELECT COUNT(*)::int AS c FROM employees WHERE branch_id=$1", [ctx.branch.id]); f.code = "EMP" + String(Number(c.rows[0].c) + 1).padStart(3, "0"); }
   await pool.query(`INSERT INTO employees (id,branch_id,code,name,nickname,position,phone,id_card,bank_name,bank_account,start_date,pay_type,rate,sso,active,note,created_at,updated_at)
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,TRUE,$15,$16,$16)`,
     [id, ctx.branch.id, f.code, f.name, f.nickname, f.position, f.phone, f.idCard, f.bankName, f.bankAccount, f.startDate, f.payType, f.rate, f.sso, f.note, now()]);
   if (ctx.body.pin) await pool.query("UPDATE employees SET pin_hash=$1 WHERE id=$2", [hashPw(checkPin(ctx.body.pin)), id]);
   if (ctx.body.photo) await pool.query("UPDATE employees SET photo=$1, photo_at=$2 WHERE id=$3", [checkImg(ctx.body.photo, 400000), now(), id]);
+  await pool.query("UPDATE employees SET on_payroll=$1 WHERE id=$2", [onPay, id]);
   const an = await saveEmpAccess(ctx, id, f.name, ctx.body.access);
   await logActivity(ctx, "employee_add", "เพิ่มพนักงาน " + f.name + an, ctx.branch.id);
   return { ok: true, id };
@@ -5200,6 +5204,7 @@ route("PUT", B + "/employees/:id", async ctx => {
   if (ctx.body.clearPin) { await pool.query("UPDATE employees SET pin_hash=NULL WHERE id=$1", [ctx.params.id]); pinNote = " (ลบ PIN)"; }
   else if (ctx.body.pin) { await pool.query("UPDATE employees SET pin_hash=$1 WHERE id=$2", [hashPw(checkPin(ctx.body.pin)), ctx.params.id]); pinNote = " (ตั้ง PIN ใหม่)"; }
   pinNote += await saveEmpAccess(ctx, ctx.params.id, f.name, ctx.body.access);
+  if (ctx.body.onPayroll !== undefined) await pool.query("UPDATE employees SET on_payroll=$1 WHERE id=$2", [ctx.body.onPayroll !== false, ctx.params.id]);
   await pool.query("UPDATE users SET name=$1 WHERE employee_id=$2", [f.name, ctx.params.id]);
   await logActivity(ctx, "employee_edit", "แก้ไขข้อมูลพนักงาน " + f.name + pinNote, ctx.branch.id);
   return { ok: true };
@@ -5283,7 +5288,7 @@ function calcPayItem(p, st, period) {
 }
 function payItemOut(r) {
   let emp = {}; try { emp = JSON.parse(r.emp_json || "{}"); } catch (e) {}
-  return { id: r.id, employeeId: r.employee_id, emp, payType: r.pay_type, rate: Number(r.rate), workDays: Number(r.work_days), base: Number(r.base),
+  return { id: r.id, employeeId: r.employee_id, emp, payType: r.pay_type, rate: Number(r.rate), workDays: Number(r.work_days), base: Number(r.base), dayFrom: r.day_from || "", dayTo: r.day_to || "",
     otHours: Number(r.ot_hours), otRate: Number(r.ot_rate), otAmount: Number(r.ot_amount), allowance: Number(r.allowance), bonus: Number(r.bonus), otherIncome: Number(r.other_income),
     sso: Number(r.sso), tax: Number(r.tax), advance: Number(r.advance), absentDeduct: Number(r.absent_deduct), otherDeduct: Number(r.other_deduct),
     gross: Number(r.gross), totalDeduct: Number(r.total_deduct), net: Number(r.net), note: r.note || "", links: parseLinks(r.links_json) };
@@ -5319,8 +5324,8 @@ route("POST", B + "/payroll/runs", async ctx => {
   await needBranch(ctx, "payroll", "edit");
   const period = ctx.body.period; if (!isPeriod(period)) throw bad("กรุณาเลือกงวดเดือน");
   const st = await getSettings();
-  const emps = await pool.query("SELECT * FROM employees WHERE branch_id=$1 AND active=TRUE ORDER BY code, name", [ctx.branch.id]);
-  if (!emps.rows.length) throw bad("ยังไม่มีพนักงานที่ใช้งานอยู่ — เพิ่มพนักงานก่อน");
+  const emps = await pool.query("SELECT * FROM employees WHERE branch_id=$1 AND active=TRUE AND on_payroll IS NOT FALSE ORDER BY code, name", [ctx.branch.id]);
+  if (!emps.rows.length) throw bad("ยังไม่มีพนักงานที่รับเงินเดือน — ติ๊ก “รับเงินเดือนผ่านระบบ” ที่ข้อมูลพนักงานก่อน");
   const id = uid();
   const payDate = isDate(ctx.body.payDate) ? ctx.body.payDate : period + "-" + String(daysInMonth(period)).padStart(2, "0");
   await pool.query("INSERT INTO payroll_runs (id,branch_id,period,title,pay_date,status,created_by,created_at) VALUES ($1,$2,$3,$4,$5,'draft',$6,$7)",
@@ -5374,6 +5379,8 @@ route("PUT", B + "/payroll/runs/:id", async ctx => {
       const c = calcPayItem({ ...it, payType: row.pay_type, ssoEnabled: emp.sso !== false }, st, run.period);
       await pool.query(`UPDATE payroll_items SET rate=$1,work_days=$2,base=$3,ot_hours=$4,ot_rate=$5,ot_amount=$6,allowance=$7,bonus=$8,other_income=$9,sso=$10,tax=$11,advance=$12,absent_deduct=$13,other_deduct=$14,gross=$15,total_deduct=$16,net=$17,note=$18,links_json=$20 WHERE id=$19`,
         [c.rate, c.workDays, c.base, c.otHours, c.otRate, c.otAmount, c.allowance, c.bonus, c.otherIncome, c.sso, c.tax, c.advance, c.absentDeduct, c.otherDeduct, c.gross, c.totalDeduct, c.net, c.note, row.id, JSON.stringify(links)]);
+      if (it.dayFrom !== undefined) { const df = isDate(it.dayFrom) ? it.dayFrom : null, dt = isDate(it.dayTo) ? it.dayTo : null; if (df && dt && dt < df) throw bad("วันที่สิ้นสุดต้องไม่ก่อนวันเริ่ม");
+        await pool.query("UPDATE payroll_items SET day_from=$1, day_to=$2 WHERE id=$3", [df && dt ? df : null, df && dt ? dt : null, row.id]); }
     }
   }
   if (Array.isArray(b.removeIds)) for (const rid of b.removeIds) await pool.query("DELETE FROM payroll_items WHERE id=$1 AND run_id=$2", [String(rid), run.id]);
