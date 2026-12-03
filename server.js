@@ -13,7 +13,7 @@ const crypto = require("crypto");
 const { Pool } = require("pg");
 
 const PORT = Number(process.env.PORT) || 3000;
-const BUILD_ID = "3.9.9";
+const BUILD_ID = "4.0.0";
 const INIT_ADMIN_USER = String(process.env.ADMIN_USER || "admin").trim();
 const INIT_ADMIN_PASS = String(process.env.ADMIN_PASS || "admin1234");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -3360,6 +3360,49 @@ route("GET", B + "/partners", async ctx => {
       FROM records WHERE branch_id=$1 AND party IS NOT NULL AND party<>'' GROUP BY lower(trim(party))) s ON s.k=lower(trim(p.name))
     WHERE p.branch_id=$1 ORDER BY p.active DESC, p.name`, [ctx.branch.id]);
   return { partners: rows.map(partnerOut), kinds: PARTNER_KINDS };
+});
+// v4.0 สรุปรายรับ-รายจ่ายรายคู่ค้า (ตามช่วงวันที่) — รวมชื่อในเอกสารที่ยังไม่ได้บันทึกเป็นคู่ค้าด้วย
+route("GET", B + "/partners/summary", async ctx => {
+  await needBranch(ctx, ["income", "expense", "invest"], "view");
+  const from = isDate(ctx.query.from) ? ctx.query.from : "0000-01-01", to = isDate(ctx.query.to) ? ctx.query.to : "9999-12-31";
+  const agg = (await pool.query(`SELECT lower(trim(party)) AS k, MIN(trim(party)) AS name,
+      SUM(CASE WHEN type='income' AND rec_date BETWEEN $2 AND $3 THEN total ELSE 0 END)::float AS inc,
+      SUM(CASE WHEN type<>'income' AND rec_date BETWEEN $2 AND $3 THEN total ELSE 0 END)::float AS exp,
+      COUNT(*) FILTER (WHERE rec_date BETWEEN $2 AND $3)::int AS docs,
+      MAX(rec_date) FILTER (WHERE rec_date BETWEEN $2 AND $3) AS last_date,
+      SUM(CASE WHEN type='income' AND due_date IS NOT NULL AND due_date<>'' AND settled_at IS NULL THEN total-COALESCE(paid_amount,0) ELSE 0 END)::float AS ar,
+      SUM(CASE WHEN type<>'income' AND due_date IS NOT NULL AND due_date<>'' AND settled_at IS NULL THEN total-COALESCE(paid_amount,0) ELSE 0 END)::float AS ap
+    FROM records WHERE branch_id=$1 AND party IS NOT NULL AND trim(party)<>'' GROUP BY lower(trim(party))`, [ctx.branch.id, from, to])).rows;
+  const ps = (await pool.query("SELECT * FROM partners WHERE branch_id=$1", [ctx.branch.id])).rows, byK = {}; ps.forEach(p => { byK[p.name.trim().toLowerCase()] = p; });
+  const rows = agg.map(a => { const p = byK[a.k]; return { key: a.k, name: p ? p.name : a.name, partnerId: p ? p.id : "", kind: p ? p.kind : "", phone: p ? p.phone || "" : "", active: p ? p.active : true,
+    income: r2(a.inc), expense: r2(a.exp), docs: a.docs, lastDate: a.last_date || "", receivable: r2(a.ar), payable: r2(a.ap) }; });
+  ps.filter(p => !agg.some(a => a.k === p.name.trim().toLowerCase())).forEach(p => rows.push({ key: p.name.trim().toLowerCase(), name: p.name, partnerId: p.id, kind: p.kind, phone: p.phone || "", active: p.active, income: 0, expense: 0, docs: 0, lastDate: "", receivable: 0, payable: 0 }));
+  return { from, to, rows };
+});
+route("GET", B + "/partners/detail", async ctx => {
+  await needBranch(ctx, ["income", "expense", "invest"], "view");
+  const name = str(ctx.query.name, 200).trim(); if (!name) throw bad("ไม่ระบุคู่ค้า");
+  const from = isDate(ctx.query.from) ? ctx.query.from : "0000-01-01", to = isDate(ctx.query.to) ? ctx.query.to : "9999-12-31";
+  const recs = (await pool.query("SELECT * FROM records WHERE branch_id=$1 AND lower(trim(party))=lower($2) AND rec_date BETWEEN $3 AND $4 ORDER BY rec_date DESC, created_at DESC", [ctx.branch.id, name, from, to])).rows;
+  const open = (await pool.query("SELECT type, COALESCE(SUM(total-COALESCE(paid_amount,0)),0)::float AS s FROM records WHERE branch_id=$1 AND lower(trim(party))=lower($2) AND due_date IS NOT NULL AND due_date<>'' AND settled_at IS NULL GROUP BY type", [ctx.branch.id, name])).rows;
+  const p = (await pool.query("SELECT * FROM partners WHERE branch_id=$1 AND lower(trim(name))=lower($2)", [ctx.branch.id, name])).rows[0];
+  // แยกตามหมวด และตามรายการสินค้า/ค่าใช้จ่าย
+  const cats = {}, items = {};
+  recs.forEach(r => { let its = []; try { its = JSON.parse(r.items_json || "[]"); } catch (e) {}
+    const sub = Number(r.subtotal) || its.reduce((a, i) => a + (Number(i.amount) || 0), 0), k = sub ? Number(r.total) / sub : 1; // ปันส่วนส่วนลด/VAT ตามสัดส่วน
+    (its.length ? its : [{ name: r.description || r.category || "-", category: r.category, qty: 1, unit: "", amount: Number(r.total) }]).forEach(i => {
+      const amt = r2((Number(i.amount) || 0) * k), cat = i.category || r.category || "ไม่ระบุหมวด";
+      const ck = r.type + "|" + cat; (cats[ck] = cats[ck] || { type: r.type, category: cat, amount: 0, n: 0 }); cats[ck].amount += amt; cats[ck].n++;
+      const ik = r.type + "|" + String(i.name || "-").trim().toLowerCase() + "|" + (i.unit || ""); const it = items[ik] = items[ik] || { type: r.type, name: String(i.name || "-").trim(), unit: i.unit || "", category: cat, qty: 0, amount: 0, n: 0, last: "", lastPrice: 0, minP: null, maxP: null };
+      const q = Number(i.qty) || 0, pr = q ? amt / q : 0; it.qty += q; it.amount += amt; it.n++;
+      if (q && (it.minP == null || pr < it.minP)) it.minP = pr; if (q && (it.maxP == null || pr > it.maxP)) it.maxP = pr;
+      if (r.rec_date >= it.last) { it.last = r.rec_date; it.lastPrice = pr; } }); });
+  const R2 = o => ({ ...o, amount: r2(o.amount), qty: o.qty != null ? r4(o.qty) : undefined, lastPrice: o.lastPrice != null ? r2(o.lastPrice) : undefined, minP: o.minP != null ? r2(o.minP) : null, maxP: o.maxP != null ? r2(o.maxP) : null });
+  return { name: p ? p.name : (recs[0] ? recs[0].party.trim() : name), partner: p ? partnerOut(p) : null, from, to,
+    income: r2(recs.filter(r => r.type === "income").reduce((a, r) => a + Number(r.total), 0)), expense: r2(recs.filter(r => r.type !== "income").reduce((a, r) => a + Number(r.total), 0)),
+    receivable: r2((open.find(o => o.type === "income") || {}).s || 0), payable: r2(open.filter(o => o.type !== "income").reduce((a, o) => a + o.s, 0)),
+    categories: Object.values(cats).map(R2).sort((a, b) => b.amount - a.amount), items: Object.values(items).map(R2).sort((a, b) => b.amount - a.amount),
+    records: recs.map(r => ({ id: r.id, type: r.type, docNo: r.doc_no, date: r.rec_date, description: r.description || "", category: r.category || "", total: Number(r.total), dueDate: r.due_date || "", settledAt: Number(r.settled_at) || null, paidAmount: Number(r.paid_amount) || 0, paymentChannel: r.payment_channel || "" })) };
 });
 function partnerFields(b) {
   const name = str(b.name, 150); if (!name) throw bad("กรุณาใส่ชื่อคู่ค้า");
