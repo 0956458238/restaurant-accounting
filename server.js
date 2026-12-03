@@ -13,7 +13,7 @@ const crypto = require("crypto");
 const { Pool } = require("pg");
 
 const PORT = Number(process.env.PORT) || 3000;
-const BUILD_ID = "3.9.5";
+const BUILD_ID = "3.9.7";
 const INIT_ADMIN_USER = String(process.env.ADMIN_USER || "admin").trim();
 const INIT_ADMIN_PASS = String(process.env.ADMIN_PASS || "admin1234");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -194,6 +194,10 @@ async function initDb() {
     CREATE INDEX IF NOT EXISTS idx_activity_at ON activity(at);
     ALTER TABLE lists ADD COLUMN IF NOT EXISTS opening_balance NUMERIC, ADD COLUMN IF NOT EXISTS opening_date TEXT;
     ALTER TABLE records ADD COLUMN IF NOT EXISTS settled_channel TEXT;
+    ALTER TABLE records ADD COLUMN IF NOT EXISTS paid_amount NUMERIC NOT NULL DEFAULT 0;
+    CREATE TABLE IF NOT EXISTS record_payments (id TEXT PRIMARY KEY, record_id TEXT NOT NULL, branch_id TEXT NOT NULL, amount NUMERIC NOT NULL, pay_date TEXT NOT NULL,
+      channel TEXT NOT NULL, note TEXT, created_by TEXT, created_at BIGINT);
+    CREATE INDEX IF NOT EXISTS idx_record_payments_rec ON record_payments(record_id);
     CREATE TABLE IF NOT EXISTS transfers (
       id TEXT PRIMARY KEY, branch_id TEXT NOT NULL, tr_date TEXT NOT NULL, from_ch TEXT NOT NULL, to_ch TEXT NOT NULL,
       amount NUMERIC NOT NULL DEFAULT 0, note TEXT, created_by TEXT, created_at BIGINT);
@@ -3326,7 +3330,7 @@ route("GET", "/api/admin/overview", async ctx => {
   const sums = await pool.query(`SELECT branch_id, type, SUM(total)::float AS s, COUNT(*)::int AS c FROM records WHERE rec_date BETWEEN $1 AND $2 GROUP BY branch_id, type`, [from, to]);
   const stock = await pool.query(`SELECT branch_id, SUM(qty*avg_cost)::float AS v, SUM(CASE WHEN active AND qty<=min_qty AND min_qty>0 THEN 1 ELSE 0 END)::int AS low FROM stock_items GROUP BY branch_id`);
   const emp = await pool.query(`SELECT branch_id, COUNT(*)::int AS c FROM employees WHERE active=TRUE GROUP BY branch_id`);
-  const due = await pool.query(`SELECT branch_id, type, SUM(total)::float AS s FROM records WHERE due_date IS NOT NULL AND due_date<>'' AND settled_at IS NULL GROUP BY branch_id, type`);
+  const due = await pool.query(`SELECT branch_id, type, SUM(total-COALESCE(paid_amount,0))::float AS s FROM records WHERE due_date IS NOT NULL AND due_date<>'' AND settled_at IS NULL GROUP BY branch_id, type`);
   const months = eachMonth(from, to);
   const monthly = await pool.query(`SELECT branch_id, substr(rec_date,1,7) AS m, type, SUM(total)::float AS s FROM records WHERE rec_date BETWEEN $1 AND $2 GROUP BY branch_id, m, type`, [from, to]);
   const adjs = {}; for (const b of br.rows) adjs[b.id] = await stockAdjust(b.id, from, to);
@@ -3857,7 +3861,7 @@ function recordOut(r, files) {
   return { id: r.id, type: r.type, docNo: r.doc_no, date: r.rec_date, party: r.party || "", description: r.description || "", category: r.category || "",
     items, subtotal: Number(r.subtotal), discountType: r.discount_type || "baht", discountValue: Number(r.discount_value) || 0, discount: Number(r.discount),
     vatMode: r.vat_mode, vat: Number(r.vat_amount), total: Number(r.total), paymentChannel: r.payment_channel || "", dueDate: r.due_date || "",
-    settledAt: Number(r.settled_at) || null, settledDate: r.settled_date || "", settledBy: r.settled_by || "", settledChannel: r.settled_channel || "",
+    settledAt: Number(r.settled_at) || null, settledDate: r.settled_date || "", settledBy: r.settled_by || "", settledChannel: r.settled_channel || "", paidAmount: Number(r.paid_amount) || 0,
     source: r.source, refId: r.ref_id || "", note: r.note || "", createdBy: r.created_by || "", createdAt: Number(r.created_at),
     updatedBy: r.updated_by || "", updatedAt: Number(r.updated_at) || null, planId: r.plan_id || "", planSeq: r.plan_seq || null, planCount: r.plan_count || null, settleBatch: r.settle_batch || "", files: files || [], fileCount: r.file_count != null ? Number(r.file_count) : (files || []).length, thumbId: r.thumb_id || "" };
 }
@@ -3892,7 +3896,8 @@ route("GET", B + "/records/:id", async ctx => {
   if (!rows[0]) throw new HttpError(404, "ไม่พบเอกสาร");
   if (!canSeeType(ctx, rows[0].type) && !can(ctx, ["dashboard", "accounts"], "view")) need(ctx, rows[0].type, "view");
   const f = await filesFor([rows[0].id]);
-  return { record: recordOut(rows[0], f[rows[0].id] || []) };
+  const pays = (await pool.query("SELECT * FROM record_payments WHERE record_id=$1 ORDER BY pay_date, created_at", [rows[0].id])).rows.map(payOut);
+  return { record: { ...recordOut(rows[0], f[rows[0].id] || []), payments: pays } };
 });
 
 async function applyRecordStock(ctx, recId, rec) {
@@ -3947,7 +3952,8 @@ async function saveRecord(ctx, existing) {
   if (existing) {
     await pool.query(`UPDATE records SET branch_id=$1,type=$2,doc_no=$3,rec_date=$4,party=$5,description=$6,category=$7,items_json=$8,subtotal=$9,discount_type=$10,discount_value=$11,discount=$12,
       vat_mode=$13,vat_amount=$14,total=$15,payment_channel=$16,due_date=$17,note=$18,updated_by=$19,updated_at=$20 WHERE id=$21`, [...vals, ctx.session.actor, now(), id]);
-    if (!dueDate) await pool.query("UPDATE records SET settled_at=NULL, settled_date=NULL, settled_by=NULL, settled_channel=NULL WHERE id=$1", [id]);
+    if (!dueDate) { await pool.query("UPDATE records SET settled_at=NULL, settled_date=NULL, settled_by=NULL, settled_channel=NULL, paid_amount=0 WHERE id=$1", [id]); await pool.query("DELETE FROM record_payments WHERE record_id=$1", [id]); }
+    else await syncPaid(id);
   } else {
     await pool.query(`INSERT INTO records (branch_id,type,doc_no,rec_date,party,description,category,items_json,subtotal,discount_type,discount_value,discount,
       vat_mode,vat_amount,total,payment_channel,due_date,note,created_by,created_at,source,id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,'manual',$21)`,
@@ -3962,6 +3968,7 @@ async function saveRecord(ctx, existing) {
 }
 route("POST", B + "/records", async ctx => { await needBranch(ctx); need(ctx, REC_TYPES.includes(ctx.body.type) ? ctx.body.type : "income", "edit"); return { record: await saveRecord(ctx, null) }; });
 const SOURCE_LOCK = { pos: "เอกสารนี้สร้าง/อัปเดตอัตโนมัติจากยอดขาย POS — ยกเลิกหรือคืนเงินที่เมนู POS → ออเดอร์ แล้วยอดจะปรับให้เอง", payroll: "เอกสารนี้สร้างจากระบบเงินเดือน — แก้ไข/ยกเลิกได้ที่เมนูเงินเดือน", advance: "เอกสารนี้สร้างจากการอนุมัติเบิกเงินล่วงหน้า — ยกเลิกได้ที่เมนูเบิกเงินล่วงหน้า",
+  xfer: "เอกสารนี้สร้างจากการโอนสต็อกข้ามสาขา (คิดเงิน) — ถ้าต้องแก้ ให้ยกเลิกการโอนที่ สต็อก → ประวัติความเคลื่อนไหว แล้วโอนใหม่ · กด “รับ/จ่ายเงินแล้ว” ได้ตามปกติ",
   installment: "เอกสารนี้เป็นงวดผ่อนบัตรเครดิต — ยกเลิกแผนผ่อนได้ที่เมนูบัตรเครดิต", card_fee: "เอกสารนี้สร้างจากการชำระบิลบัตร — ยกเลิกการชำระได้ที่เมนูบัตรเครดิต" };
 async function getRecordFor(ctx, level) {
   const { rows } = await pool.query("SELECT * FROM records WHERE id=$1 AND branch_id=$2", [ctx.params.id, ctx.branch.id]);
@@ -3981,26 +3988,58 @@ route("DELETE", B + "/records/:id", async ctx => {
   await applyRecordStock(ctx, rows[0].id, null);
   await linkShopRows(ctx, rows[0].id, []);
   await pool.query("DELETE FROM files WHERE record_id=$1", [rows[0].id]);
+  await pool.query("DELETE FROM record_payments WHERE record_id=$1", [rows[0].id]);
   await pool.query("DELETE FROM records WHERE id=$1", [rows[0].id]);
   await logActivity(ctx, "record_delete", "ลบเอกสาร " + rows[0].doc_no + " ฿" + Number(rows[0].total).toFixed(2), ctx.branch.id);
   return { ok: true };
 });
+/* v3.9.7 ชำระบางส่วน: เก็บแต่ละงวดใน record_payments (จำนวน · วันที่ · บัญชี · หมายเหตุ) · ครบยอดแล้วเอกสาร = ชำระแล้ว */
+const payOut = p => ({ id: p.id, amount: Number(p.amount), date: p.pay_date, channel: p.channel, note: p.note || "", createdBy: p.created_by || "", createdAt: Number(p.created_at) });
+async function syncPaid(recId) {
+  const r = (await pool.query("SELECT id, total, settled_at FROM records WHERE id=$1", [recId])).rows[0]; if (!r) return;
+  const ps = (await pool.query("SELECT * FROM record_payments WHERE record_id=$1 ORDER BY pay_date, created_at", [recId])).rows;
+  const paid = r2(ps.reduce((a, p) => a + Number(p.amount), 0));
+  if (!ps.length) { await pool.query("UPDATE records SET paid_amount=0 WHERE id=$1", [recId]); return; }
+  const last = ps[ps.length - 1];
+  if (paid >= r2(Number(r.total)) - 0.004) await pool.query("UPDATE records SET paid_amount=$2, settled_at=COALESCE(settled_at,$3), settled_date=$4, settled_by=$5, settled_channel=$6 WHERE id=$1", [recId, paid, now(), last.pay_date, last.created_by, last.channel]);
+  else await pool.query("UPDATE records SET paid_amount=$2, settled_at=NULL, settled_date=NULL, settled_by=NULL, settled_channel=NULL, settle_batch=NULL WHERE id=$1", [recId, paid]);
+}
 route("POST", B + "/records/:id/settle", async ctx => {
-  await needBranch(ctx); await getRecordFor(ctx, "edit");
+  await needBranch(ctx); const rec = await getRecordFor(ctx, "edit");
   const undo = !!ctx.body.undo;
   const d = isDate(ctx.body.date) ? ctx.body.date : todayBkk();
-  const ch = str(ctx.body.channel, 120);
+  const ch = str(ctx.body.channel, 120), note = str(ctx.body.note, 300);
   if (!undo) {
+    if (rec.settled_at) throw bad("เอกสารนี้ชำระครบแล้ว");
     const c = await pool.query("SELECT is_credit FROM lists WHERE branch_id=$1 AND kind='payment_channel' AND name=$2", [ctx.branch.id, ch]);
     if (!c.rows[0]) throw bad("กรุณาเลือกบัญชีที่รับ/จ่ายเงิน");
     if (c.rows[0].is_credit) throw bad("เลือกบัญชีเงินจริง (เช่น เงินสด หรือบัญชีธนาคาร) ไม่ใช่ช่องทางแบบเครดิต");
+    const remain = r2(Number(rec.total) - (Number(rec.paid_amount) || 0));
+    const amt = ctx.body.amount === undefined || ctx.body.amount === "" || ctx.body.amount === null ? remain : r2(num(ctx.body.amount, NaN));
+    if (!(amt > 0)) throw bad("จำนวนเงินต้องมากกว่า 0");
+    if (amt > remain + 0.004) throw bad("จำนวนเงินเกินยอดคงค้าง (" + remain.toFixed(2) + ")");
+    if (amt >= remain - 0.004 && !(Number(rec.paid_amount) > 0) && !note) {
+      // ชำระเต็มครั้งเดียว (แบบเดิม)
+      await pool.query("UPDATE records SET settled_at=$3, settled_date=$4, settled_by=$5, settled_channel=$6 WHERE id=$1 AND branch_id=$2", [rec.id, ctx.branch.id, now(), d, ctx.session.actor, ch]);
+      await logActivity(ctx, "record_settle", "บันทึกชำระแล้ว (" + ch + ") " + rec.doc_no, ctx.branch.id); return { ok: true, settled: true };
+    }
+    await pool.query("INSERT INTO record_payments (id,record_id,branch_id,amount,pay_date,channel,note,created_by,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)", [uid(), rec.id, ctx.branch.id, amt, d, ch, note, ctx.session.actor, now()]);
+    await syncPaid(rec.id);
+    const left = r2(remain - amt);
+    await logActivity(ctx, "record_settle", (rec.type === "income" ? "รับเงิน" : "จ่ายเงิน") + " ฿" + amt.toFixed(2) + " (" + ch + ") " + rec.doc_no + (left > 0.004 ? " · คงค้าง ฿" + left.toFixed(2) : " · ครบแล้ว"), ctx.branch.id);
+    return { ok: true, settled: left <= 0.004, remaining: left };
   }
-  const { rows } = await pool.query(undo
-    ? "UPDATE records SET settled_at=NULL, settled_date=NULL, settled_by=NULL, settled_channel=NULL, settle_batch=NULL WHERE id=$1 AND branch_id=$2 RETURNING doc_no"
-    : "UPDATE records SET settled_at=$3, settled_date=$4, settled_by=$5, settled_channel=$6 WHERE id=$1 AND branch_id=$2 RETURNING doc_no",
-    undo ? [ctx.params.id, ctx.branch.id] : [ctx.params.id, ctx.branch.id, now(), d, ctx.session.actor, ch]);
-  if (!rows[0]) throw new HttpError(404, "ไม่พบเอกสาร");
-  await logActivity(ctx, "record_settle", (undo ? "ยกเลิกสถานะชำระแล้ว " : "บันทึกชำระแล้ว (" + ch + ") ") + rows[0].doc_no, ctx.branch.id);
+  await pool.query("DELETE FROM record_payments WHERE record_id=$1", [rec.id]);
+  await pool.query("UPDATE records SET settled_at=NULL, settled_date=NULL, settled_by=NULL, settled_channel=NULL, settle_batch=NULL, paid_amount=0 WHERE id=$1 AND branch_id=$2", [rec.id, ctx.branch.id]);
+  await logActivity(ctx, "record_settle", "ยกเลิกสถานะชำระแล้ว " + rec.doc_no, ctx.branch.id);
+  return { ok: true };
+});
+route("DELETE", B + "/records/:id/payments/:pid", async ctx => {
+  await needBranch(ctx); const rec = await getRecordFor(ctx, "edit");
+  const p = (await pool.query("DELETE FROM record_payments WHERE id=$1 AND record_id=$2 RETURNING amount", [ctx.params.pid, rec.id])).rows[0];
+  if (!p) throw new HttpError(404, "ไม่พบรายการชำระ");
+  await syncPaid(rec.id);
+  await logActivity(ctx, "record_settle", "ลบรายการชำระ ฿" + Number(p.amount).toFixed(2) + " " + rec.doc_no, ctx.branch.id);
   return { ok: true };
 });
 route("POST", B + "/records/:id/files", async ctx => {
@@ -4052,7 +4091,7 @@ route("GET", B + "/summary", async ctx => {
   const map = {}; keys.forEach(k => { map[k] = { key: k, income: 0, expense: 0, invest: 0 }; });
   const tot = { income: 0, expense: 0, invest: 0, incomeCount: 0, expenseCount: 0, vatIn: 0, vatOut: 0 };
   ser.rows.forEach(r => { if (map[r.k]) map[r.k][r.type] += Number(r.s); tot[r.type] += Number(r.s); if (r.type !== "invest") tot[r.type + "Count"] += Number(r.c); });
-  const recs = await pool.query("SELECT type, rec_date, items_json, subtotal, discount, total, vat_amount, vat_mode, payment_channel, due_date, settled_at, settled_date, settled_channel FROM records WHERE branch_id=$1 AND rec_date BETWEEN $2 AND $3", [bid, from, to]);
+  const recs = await pool.query("SELECT id, type, rec_date, items_json, subtotal, discount, total, vat_amount, vat_mode, payment_channel, due_date, settled_at, settled_date, settled_channel FROM records WHERE branch_id=$1 AND rec_date BETWEEN $2 AND $3", [bid, from, to]);
   const cat = { income: {}, expense: {}, invest: {} }, pay = { income: {}, expense: {} };
   // สรุปตามช่องทางรับ/ชำระเงิน: ช่องทางเงินจริง / ช่องทางเครดิต (ยังไม่ตัดเงิน) / ค้างโดยยังไม่ระบุช่องทาง
   const chRows = await pool.query("SELECT name, is_credit FROM lists WHERE branch_id=$1 AND kind='payment_channel' ORDER BY sort_order", [bid]);
@@ -4062,11 +4101,19 @@ route("GET", B + "/summary", async ctx => {
     const t = Number(r.total) || 0; if (r.type === "income") { o.income += t; o.incomeCount++; } else { o.out += t; o.outCount++; } o.count++; };
   const incomeByDay = {};
   // เอกสารเดือนก่อนๆ ที่มาชำระในช่วงนี้ → เงินเข้า/ออกบัญชีในช่วงนี้
-  (await pool.query("SELECT type, total, settled_channel FROM records WHERE branch_id=$1 AND settled_at IS NOT NULL AND settled_channel IS NOT NULL AND settled_date BETWEEN $2 AND $3 AND rec_date < $2", [bid, from, to])).rows.forEach(r => chAdd("cash", r.settled_channel, r));
+  const payRows = (await pool.query("SELECT p.*, r.type, r.rec_date FROM record_payments p JOIN records r ON r.id=p.record_id WHERE p.branch_id=$1", [bid])).rows, hasPay = new Set(payRows.map(p => p.record_id));
+  (await pool.query("SELECT id, type, total, settled_channel FROM records WHERE branch_id=$1 AND settled_at IS NOT NULL AND settled_channel IS NOT NULL AND settled_date BETWEEN $2 AND $3 AND rec_date < $2", [bid, from, to])).rows.filter(r => !hasPay.has(r.id)).forEach(r => chAdd("cash", r.settled_channel, r));
+  // v3.9.7 เงินที่รับ/จ่ายบางส่วนในช่วงนี้ (นับตามวันที่ชำระแต่ละงวด)
+  payRows.filter(p => p.pay_date >= from && p.pay_date <= to).forEach(p => chAdd("cash", p.channel, { type: p.type, total: p.amount }));
   recs.rows.forEach(r => {
     const due = !!(r.due_date && r.due_date !== "");
+    if (due && hasPay.has(r.id)) { // ส่วนที่ยังค้าง ณ สิ้นช่วง
+      const left = r2(Number(r.total) - payRows.filter(p => p.record_id === r.id && p.pay_date <= to).reduce((a, p) => a + Number(p.amount), 0));
+      if (left > 0.004) chAdd(r.payment_channel && creditSet.has(r.payment_channel) ? "credit" : "unsettled", r.payment_channel && creditSet.has(r.payment_channel) ? r.payment_channel : (r.payment_channel ? r.payment_channel + " (ยังไม่ชำระ)" : "ยังไม่ระบุช่องทาง (ค้างชำระ)"), { type: r.type, total: left });
+    }
     // รายรับ/รายจ่ายนับตามวันที่เอกสาร (ข้างบน) · ส่วน "เงินเข้า/ออกบัญชี" ของรายการค้างชำระ นับตามวันที่ชำระจริง (v3.7)
-    if (!due) chAdd("cash", r.payment_channel || "ไม่ระบุช่องทาง", r);
+    if (due && hasPay.has(r.id)) {}
+    else if (!due) chAdd("cash", r.payment_channel || "ไม่ระบุช่องทาง", r);
     else if (r.settled_at && r.settled_channel && (r.settled_date || r.rec_date) <= to) { if ((r.settled_date || r.rec_date) >= from) chAdd("cash", r.settled_channel, r); }
     else if (r.settled_at && r.settled_channel) chAdd("unsettled", r.settled_channel + " (ชำระหลังช่วงนี้ " + r.settled_date + ")", r);
     else if (r.payment_channel && creditSet.has(r.payment_channel)) chAdd("credit", r.payment_channel, r);
@@ -4080,7 +4127,7 @@ route("GET", B + "/summary", async ctx => {
     if (r.vat_mode !== "none") { if (r.type === "income") tot.vatOut += Number(r.vat_amount); else tot.vatIn += Number(r.vat_amount); }
   });
   const arr = m => Object.keys(m).map(n => ({ name: n, total: r2(m[n]) })).sort((a, b) => b.total - a.total);
-  const due = await pool.query(`SELECT id, type, doc_no, rec_date, party, description, total, due_date, payment_channel FROM records
+  const due = await pool.query(`SELECT id, type, doc_no, rec_date, party, description, total-COALESCE(paid_amount,0) AS total, due_date, payment_channel FROM records
     WHERE branch_id=$1 AND due_date IS NOT NULL AND due_date<>'' AND settled_at IS NULL AND rec_date<=$2 ORDER BY due_date ASC LIMIT 200`, [bid, todayBkk()]);
   const stock = await pool.query("SELECT COUNT(*)::int AS n, COALESCE(SUM(qty*avg_cost),0)::float AS v, SUM(CASE WHEN qty<=min_qty AND min_qty>0 THEN 1 ELSE 0 END)::int AS low FROM stock_items WHERE branch_id=$1 AND active=TRUE", [bid]);
   const lowItems = await pool.query("SELECT id, name, qty, min_qty, unit, units, unit_prefs FROM stock_items WHERE branch_id=$1 AND active=TRUE AND min_qty>0 AND qty<=min_qty ORDER BY (qty/NULLIF(min_qty,0)) ASC LIMIT 8", [bid]);
@@ -4133,11 +4180,13 @@ route("GET", B + "/summary", async ctx => {
 async function accountMovements(bid) {
   const recs = await pool.query(`SELECT id, type, doc_no, rec_date, party, description, total, payment_channel, due_date, settled_date, settled_channel, created_at FROM records WHERE branch_id=$1`, [bid]);
   const trs = await pool.query("SELECT * FROM transfers WHERE branch_id=$1", [bid]);
+  const pays = {}; (await pool.query("SELECT * FROM record_payments WHERE branch_id=$1", [bid])).rows.forEach(p => { (pays[p.record_id] = pays[p.record_id] || []).push(p); });
   const mv = [];
   recs.rows.forEach(r => {
-    const amt = Number(r.total) * (r.type === "income" ? 1 : -1);
+    const sg = r.type === "income" ? 1 : -1, amt = Number(r.total) * sg;
     const base = { kind: r.type, recordId: r.id, docNo: r.doc_no, text: [r.party, r.description].filter(Boolean).join(" · "), createdAt: Number(r.created_at) || 0 };
     if (!r.due_date) { if (r.payment_channel) mv.push({ ...base, ch: r.payment_channel, date: r.rec_date, amount: amt }); }
+    else if (pays[r.id]) pays[r.id].forEach(p => mv.push({ ...base, ch: p.channel, date: p.pay_date, amount: Number(p.amount) * sg, settle: true, partial: true, createdAt: Number(p.created_at) || 0, text: base.text + (p.note ? " · " + p.note : "") }));
     else if (r.settled_date && r.settled_channel) mv.push({ ...base, ch: r.settled_channel, date: r.settled_date, amount: amt, settle: true });
   });
   trs.rows.forEach(t => {
@@ -4173,12 +4222,12 @@ async function computeAccounts(bid, from, to) {
   };
   for (const r of ls.rows) {
     if (r.is_credit) {
-      const due = await pool.query("SELECT type, COALESCE(SUM(total),0)::float AS s, COUNT(*)::int AS c FROM records WHERE branch_id=$1 AND payment_channel=$2 AND due_date IS NOT NULL AND due_date<>'' AND settled_at IS NULL GROUP BY type", [bid, r.name]);
+      const due = await pool.query("SELECT type, COALESCE(SUM(total-COALESCE(paid_amount,0)),0)::float AS s, COUNT(*)::int AS c FROM records WHERE branch_id=$1 AND payment_channel=$2 AND due_date IS NOT NULL AND due_date<>'' AND settled_at IS NULL GROUP BY type", [bid, r.name]);
       credits.push({ id: r.id, name: r.name, payable: r2(due.rows.filter(x => x.type !== "income").reduce((a, x) => a + Number(x.s), 0)), receivable: r2(due.rows.filter(x => x.type === "income").reduce((a, x) => a + Number(x.s), 0)), count: due.rows.reduce((a, x) => a + Number(x.c), 0) });
     } else accounts.push(build(r.name, r));
   }
   [...new Set(mv.map(m => m.ch))].filter(n => !known.has(n)).forEach(n => accounts.push(build(n, null)));
-  const unpaid = await pool.query("SELECT type, COALESCE(SUM(total),0)::float AS s FROM records WHERE branch_id=$1 AND due_date IS NOT NULL AND due_date<>'' AND settled_at IS NULL GROUP BY type", [bid]);
+  const unpaid = await pool.query("SELECT type, COALESCE(SUM(total-COALESCE(paid_amount,0)),0)::float AS s FROM records WHERE branch_id=$1 AND due_date IS NOT NULL AND due_date<>'' AND settled_at IS NULL GROUP BY type", [bid]);
   return { accounts, credits, total: r2(accounts.reduce((a, x) => a + x.balance, 0)),
     payable: r2(unpaid.rows.filter(x => x.type !== "income").reduce((a, x) => a + Number(x.s), 0)), receivable: r2(unpaid.rows.filter(x => x.type === "income").reduce((a, x) => a + Number(x.s), 0)) };
 }
@@ -4415,7 +4464,7 @@ function moveOut(m, ctx) {
     counted: m.counted == null ? null : Number(m.counted), unitCost: Number(m.unit_cost) || 0, amount: Number(m.amount) || 0, balance: Number(m.balance) || 0,
     note: m.note || "", refRecordId: m.ref_record_id || "", docNo: m.doc_no || "", batchId: m.batch_id || "", createdBy: m.created_by || "", createdAt: Number(m.created_at),
     status: m.status || "approved", approvedBy: m.approved_by || "", approvedAt: Number(m.approved_at) || null, rejectReason: m.reject_reason || "", itemQty: m.item_qty == null ? null : Number(m.item_qty),
-    xferDir: m.xfer_dir || "", xferBranch: m.xfer_branch || "",
+    xferDir: m.xfer_dir || "", xferBranch: m.xfer_branch || "", xferId: m.xfer_id || "",
     inUnit: m.in_unit || "", inQty: m.in_qty == null ? null : Number(m.in_qty), inPrice: m.in_price == null ? null : Number(m.in_price), costFixed: m.cost_fixed == null ? null : Number(m.cost_fixed),
     canEdit: ctx ? moveEditable(ctx, m) : false };
 }
@@ -4437,7 +4486,7 @@ route("GET", B + "/stock/recent", async ctx => {
   await needBranch(ctx, "stock", "view");
   const y = new Date(Date.now() + 7 * 3600000 - 86400000).toISOString().slice(0, 10);
   const { rows } = await pool.query(`SELECT m.*, i.name AS item_name, i.unit, i.qty AS item_qty FROM stock_moves m JOIN stock_items i ON i.id=m.item_id
-    WHERE m.branch_id=$1 AND m.kind='out' AND m.move_date>=$2 ORDER BY m.created_at DESC LIMIT 40`, [ctx.branch.id, y]);
+    WHERE m.branch_id=$1 AND m.kind='out' AND m.move_date>=$2 ORDER BY m.created_at DESC LIMIT 300`, [ctx.branch.id, y]);
   return { moves: rows.map(m => moveOut(m, ctx)), today: todayBkk() };
 });
 // แก้ไขรายการสต็อก (จำนวน / หมายเหตุ)
@@ -4530,6 +4579,38 @@ route("GET", B + "/stock/transfer/targets", async ctx => {
   const { rows } = await pool.query("SELECT id, name, code, color FROM branches WHERE id<>$1 AND active=TRUE AND business_id=(SELECT business_id FROM branches WHERE id=$1) ORDER BY sort_order, created_at", [ctx.branch.id]);
   return { branches: rows.map(b => ({ id: b.id, name: b.name, code: b.code || "", color: b.color || "" })) };
 });
+// v3.9.6 ต้นทุน FIFO ของการตัดออก (ยังไม่บันทึก) — ใช้แสดงมูลค่าก่อนโอนแบบคิดเงิน
+async function fifoPreview(itemId, date, qBase) {
+  const { rows } = await pool.query("SELECT * FROM stock_moves WHERE item_id=$1 AND status='approved' AND move_date<=$2 ORDER BY move_date ASC, created_at ASC, id ASC", [itemId, date]);
+  let cur = fifoNew(); for (const m of rows) cur = stockStep(cur, m);
+  const st = stockStep(cur, { kind: "out", qty: -qBase }); return { unitCost: st.unitCost, amount: st.amount };
+}
+route("POST", B + "/stock/transfer/preview", async ctx => {
+  await needBranch(ctx, "stock", "view");
+  const date = isDate(ctx.body.date) ? ctx.body.date : todayBkk(), out = [], used = {};
+  for (const l of (Array.isArray(ctx.body.lines) ? ctx.body.lines : []).slice(0, 200)) {
+    const it = (await pool.query("SELECT * FROM stock_items WHERE id=$1 AND branch_id=$2", [l.itemId, ctx.branch.id])).rows[0]; if (!it) continue;
+    const uf = unitFactor(it, l.unit, true), q = r4(num(l.qty, 0) * uf.f); if (!(q > 0)) continue;
+    // หลายบรรทัดสินค้าเดียวกัน: คิดต่อเนื่องจากล็อตที่เหลือ
+    const before = used[it.id] || 0, a = await fifoPreview(it.id, date, before + q), b0 = before ? (await fifoPreview(it.id, date, before)).amount : 0; used[it.id] = before + q;
+    const amount = r2(a.amount - b0); out.push({ itemId: it.id, qty: q, unitCost: q ? amount / q : 0, amount, pricePerUnit: r2(amount / num(l.qty, 1)) });
+  }
+  return { lines: out, total: r2(out.reduce((x, l) => x + l.amount, 0)) };
+});
+// ยกเลิกการโอนทั้งชุด (คืนสต็อกต้นทาง ลบสต็อก + เอกสารรายรับ/รายจ่ายที่เกิดจากการโอน)
+route("POST", B + "/stock/transfer/:xid/cancel", async ctx => {
+  await needBranch(ctx, "stock", "edit");
+  if (!(ctx.perms.full || ctx.perms.approve.stock)) throw new HttpError(403, "ยกเลิกการโอนสำหรับผู้จัดการ/ผู้อนุมัติสต็อก");
+  const mv = (await pool.query("SELECT * FROM stock_moves WHERE xfer_id=$1", [ctx.params.xid])).rows;
+  if (!mv.some(m => m.branch_id === ctx.branch.id)) throw new HttpError(404, "ไม่พบรายการโอน");
+  const recs = (await pool.query("SELECT id, branch_id, doc_no, settled_at FROM records WHERE source='xfer' AND ref_id=$1", [ctx.params.xid])).rows;
+  await pool.query("DELETE FROM stock_moves WHERE xfer_id=$1", [ctx.params.xid]);
+  for (const r of recs) { await pool.query("DELETE FROM files WHERE record_id=$1", [r.id]); await pool.query("DELETE FROM records WHERE id=$1", [r.id]); }
+  for (const id of [...new Set(mv.map(m => m.item_id))]) await recomputeItem(id);
+  const names = [...new Set(mv.map(m => m.xfer_branch).filter(Boolean))].join(" / ");
+  for (const bid of [...new Set(mv.map(m => m.branch_id))]) await logActivity(ctx, "stock_xfer_cancel", "ยกเลิกการโอนสต็อก (" + names + ") " + mv.length / 2 + " รายการ" + (recs.length ? " · ลบเอกสาร " + recs.map(r => r.doc_no).join(", ") : ""), bid);
+  return { ok: true, docs: recs.map(r => r.doc_no) };
+});
 route("POST", B + "/stock/transfer", async ctx => {
   await needBranch(ctx, "stock", "edit");
   if (!(ctx.perms.full || ctx.perms.approve.stock)) throw new HttpError(403, "โยกของข้ามสาขาสำหรับผู้จัดการ/ผู้อนุมัติสต็อก");
@@ -4540,6 +4621,7 @@ route("POST", B + "/stock/transfer", async ctx => {
   const lines = (Array.isArray(b.lines) ? b.lines : []).filter(l => l && l.itemId).slice(0, 200);
   if (!lines.length) throw bad("กรุณาเลือกสินค้าอย่างน้อย 1 รายการ");
   const date = isDate(b.date) ? b.date : todayBkk(), note = str(b.note, 300), xid = uid(), prep = [], need = {};
+  const charge = !!b.charge; // v3.9.6 โอนแบบคิดค่าใช้จ่าย: ปลายทางเข้าสต็อกทันที + เอกสารรายจ่าย · ต้นทาง = เอกสารรายรับ
   for (const l of lines) {
     const it = (await pool.query("SELECT * FROM stock_items WHERE id=$1 AND branch_id=$2", [l.itemId, ctx.branch.id])).rows[0];
     if (!it) throw bad("ไม่พบสินค้า");
@@ -4556,7 +4638,9 @@ route("POST", B + "/stock/transfer", async ctx => {
         tf = x.f;
       }
     }
-    prep.push({ it, ti, tf, uf, qIn: r4(qIn), q });
+    const amt = l.amount === "" || l.amount == null ? null : num(l.amount, NaN);
+    if (charge && amt != null && !(amt >= 0)) throw bad("มูลค่าของ \"" + it.name + "\" ไม่ถูกต้อง");
+    prep.push({ it, ti, tf, uf, qIn: r4(qIn), q, amt: amt == null ? null : r2(amt) });
   }
   for (const p of prep) {
     if (!p.ti) {
@@ -4570,17 +4654,40 @@ route("POST", B + "/stock/transfer", async ctx => {
       VALUES ($1,$2,$3,$4,'out',$5,$6,$7,$8,$9,'approved',$8,$9,$10,$11,$12,'out',$13)`,
       [outId, ctx.branch.id, p.it.id, date, -p.q, "โยกไป " + tb.name + (note ? " · " + note : ""), xid, ctx.session.actor, now(), p.uf.f !== 1 ? p.uf.unit : null, p.uf.f !== 1 ? p.qIn : null, xid, tb.name]);
     await recomputeItem(p.it.id); // FIFO: ต้นทุนของที่โยกออก = ราคาล็อตเก่าสุดที่ถูกตัด
-    const cost = r4(Number((await pool.query("SELECT unit_cost FROM stock_moves WHERE id=$1", [outId])).rows[0].unit_cost) || 0);
-    await pool.query(`INSERT INTO stock_moves (id,branch_id,item_id,move_date,kind,qty,unit_cost,note,batch_id,created_by,created_at,status,in_unit,in_qty,in_price,xfer_id,xfer_dir,xfer_branch)
-      VALUES ($1,$2,$3,$4,'in',$5,$6,$7,$8,$9,$10,'pending',$11,$12,$13,$14,'in',$15)`,
-      [uid(), tb.id, p.ti.id, date, r4(p.q * p.tf), r4(cost / p.tf), "รับโยกจาก " + ctx.branch.name + (note ? " · " + note : ""), xid, ctx.session.actor + " (" + ctx.branch.name + ")", now(),
+    const om = (await pool.query("SELECT unit_cost, amount FROM stock_moves WHERE id=$1", [outId])).rows[0];
+    p.fifo = r2(Number(om.amount) || 0); if (charge && p.amt == null) p.amt = p.fifo;
+    const cost = charge ? r4(p.amt / p.q) : r4(Number(om.unit_cost) || 0); // คิดเงิน: ปลายทางรับเข้าในราคาที่ตกลง
+    p.inId = uid();
+    await pool.query(`INSERT INTO stock_moves (id,branch_id,item_id,move_date,kind,qty,unit_cost,note,batch_id,created_by,created_at,status,approved_by,approved_at,in_unit,in_qty,in_price,xfer_id,xfer_dir,xfer_branch)
+      VALUES ($1,$2,$3,$4,'in',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,'in',$18)`,
+      [p.inId, tb.id, p.ti.id, date, r4(p.q * p.tf), r4(cost / p.tf), (charge ? "รับโอน (คิดเงิน) จาก " : "รับโยกจาก ") + ctx.branch.name + (note ? " · " + note : ""), xid, ctx.session.actor + " (" + ctx.branch.name + ")", now(),
+        charge ? "approved" : "pending", charge ? ctx.session.actor + " (" + ctx.branch.name + ")" : null, charge ? now() : null,
         p.uf.f !== 1 ? p.uf.unit : null, p.uf.f !== 1 ? p.qIn : null, p.uf.f !== 1 ? r4(cost * p.uf.f) : null, xid, ctx.branch.name]);
     await recomputeItem(p.it.id);
   }
+  let docs = [];
+  if (charge) {
+    const total = r2(prep.reduce((a, p) => a + p.amt, 0));
+    const pickCat = async (bid, kind, prefer) => { const L = (await pool.query("SELECT name FROM lists WHERE branch_id=$1 AND kind=$2 ORDER BY sort_order", [bid, kind])).rows.map(x => x.name);
+      return L.find(n => prefer.some(k => n.includes(k))) || L[L.length - 1] || prefer[0]; };
+    const credit = async bid => ((await pool.query("SELECT name FROM lists WHERE branch_id=$1 AND kind='payment_channel' AND is_credit=TRUE ORDER BY sort_order", [bid])).rows.find(x => /ค้าง|เชื่อ/.test(x.name)) || {}).name || null;
+    const mk = async (bid, type, party, cat, desc) => { const id = uid(), docNo = await nextDocNo(bid, type, date);
+      const items = prep.map(p => ({ name: p.it.name, category: cat, qty: p.qIn, unit: p.uf.f !== 1 ? p.uf.unit : (p.it.unit || ""), price: r4(p.amt / p.qIn), amount: p.amt }));
+      await pool.query(`INSERT INTO records (id,branch_id,type,doc_no,rec_date,party,description,category,items_json,subtotal,discount_type,discount_value,discount,vat_mode,vat_amount,total,payment_channel,due_date,note,created_by,created_at,source,ref_id)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'baht',0,0,'none',0,$10,$11,$12,$13,$14,$15,'xfer',$16)`,
+        [id, bid, type, docNo, date, party, desc, cat, JSON.stringify(items), total, await credit(bid), date, (note ? note + " · " : "") + "สร้างอัตโนมัติจากการโอนสต็อก", ctx.session.actor + (bid !== ctx.branch.id ? " (" + ctx.branch.name + ")" : ""), now(), xid]);
+      docs.push(docNo); return id; };
+    const expId = await mk(tb.id, "expense", ctx.branch.name, await pickCat(tb.id, "expense_category", ["วัตถุดิบ"]), "รับโอนวัตถุดิบจาก " + ctx.branch.name);
+    await mk(ctx.branch.id, "income", tb.name, await pickCat(ctx.branch.id, "income_category", ["อื่น"]), "โอนวัตถุดิบให้ " + tb.name);
+    // สต็อกปลายทางผูกกับเอกสารรายจ่าย → กำไรรวมสต็อกไม่หักซ้ำ
+    await pool.query("UPDATE stock_moves SET ref_record_id=$1 WHERE id = ANY($2::text[])", [expId, pgArr(prep.map(p => p.inId))]);
+    for (const p of prep) await recomputeItem(p.ti.id);
+  }
   const txt = prep.map(p => p.it.name + " " + p.qIn + " " + (p.uf.f !== 1 ? p.uf.unit : (p.it.unit || ""))).slice(0, 6).join(", ");
-  await logActivity(ctx, "stock_xfer_out", "โยกของไป " + tb.name + " " + prep.length + " รายการ: " + txt, ctx.branch.id);
-  await logActivity(ctx, "stock_xfer_in", "รับโยกของจาก " + ctx.branch.name + " (รออนุมัติ) " + prep.length + " รายการ: " + txt, tb.id);
-  return { ok: true, count: prep.length, to: tb.name };
+  const money = charge ? " · คิดเงิน ฿" + r2(prep.reduce((a, p) => a + p.amt, 0)).toFixed(2) + " (" + docs.join(", ") + ")" : "";
+  await logActivity(ctx, "stock_xfer_out", (charge ? "โอนสต็อก (คิดเงิน) ไป " : "โยกของไป ") + tb.name + " " + prep.length + " รายการ: " + txt + money, ctx.branch.id);
+  await logActivity(ctx, "stock_xfer_in", (charge ? "รับโอนสต็อก (คิดเงิน) จาก " + ctx.branch.name + " เข้าสต็อกแล้ว " : "รับโยกของจาก " + ctx.branch.name + " (รออนุมัติ) ") + prep.length + " รายการ: " + txt + money, tb.id);
+  return { ok: true, count: prep.length, to: tb.name, charge, docs, total: charge ? r2(prep.reduce((a, p) => a + p.amt, 0)) : 0 };
 });
 
 route("POST", B + "/stock/moves/approve", async ctx => {
@@ -5947,8 +6054,8 @@ route("GET", B + "/statements/bs", async ctx => {
     return { name, amount: r2(bal) };
   }).filter(x => x.amount !== 0);
   // ค้างรับ / ค้างจ่าย ณ วันที่
-  const due = await pool.query(`SELECT type, payment_channel, total FROM records WHERE branch_id=$1 AND due_date IS NOT NULL AND due_date<>'' AND rec_date<=$2
-    AND NOT (settled_date IS NOT NULL AND settled_date<>'' AND settled_date<=$2)`, [bid, D]);
+  const due = await pool.query(`SELECT r.type, r.payment_channel, r.total - COALESCE((SELECT SUM(p.amount) FROM record_payments p WHERE p.record_id=r.id AND p.pay_date<=$2),0) AS total FROM records r WHERE r.branch_id=$1 AND r.due_date IS NOT NULL AND r.due_date<>'' AND r.rec_date<=$2
+    AND NOT (r.settled_date IS NOT NULL AND r.settled_date<>'' AND r.settled_date<=$2)`, [bid, D]);
   let ar = 0, apCredit = 0, ap = 0;
   due.rows.forEach(r => { const t = Number(r.total) || 0; if (r.type === "income") ar += t; else if (credit.has(r.payment_channel)) apCredit += t; else ap += t; });
   const amt = await fsAmounts(bid, "1900-01-01", D);
