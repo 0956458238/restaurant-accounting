@@ -1029,8 +1029,12 @@ async function openDoc(type, id, onSaved, prefill) {
   $("[name=vatMode]", el).onchange = e => { d.vatMode = e.target.value; recalc(); };
   $$("[data-dtype] button", el).forEach(b => { b.onclick = () => { if (ro) return; d.discountType = b.dataset.v; $$("[data-dtype] button", el).forEach(x => x.classList.toggle("on", x === b)); recalc(); }; });
   comboBox($("[name=party]", el), () => partnerOpts(type), o => { d.party = o.name; });
-  const ap = $("[data-addpartner]", el); if (ap) ap.onclick = () => { const pi = $("[name=party]", el);
-    partnerModal(null, name => { if (!name) return; pi.value = name; d.party = name; const dl = $("#vendor-dl", el); if (dl) dl.innerHTML = [...new Set(partnerNames(type).concat(type === "income" ? [] : listNames("vendor")))].map(n => opt(n)).join(""); }, { name: pi.value.trim(), kind: type === "income" ? "buyer" : "seller" }); };
+  const ap = $("[data-addpartner]", el);
+  const findP = () => { const v = ($("[name=party]", el).value || "").trim().toLowerCase(); return v ? (S.partners || []).find(x => x.name.trim().toLowerCase() === v) : null; };
+  const apLbl = () => { if (ap) ap.textContent = findP() ? "✎ แก้ไขคู่ค้า" : "+ เพิ่มคู่ค้า"; }; apLbl(); { const pi0 = $("[name=party]", el); if (pi0) { pi0.addEventListener("input", apLbl); pi0.addEventListener("change", apLbl); } }
+  if (ap) ap.onclick = () => { const pi = $("[name=party]", el), ex = findP();
+    if (ex) return partnerModal(ex, nn => { if (nn) { pi.value = nn; d.party = nn; } apLbl(); });
+    partnerModal(null, name => { if (!name) return; pi.value = name; d.party = name; apLbl(); const dl = $("#vendor-dl", el); if (dl) dl.innerHTML = [...new Set(partnerNames(type).concat(type === "income" ? [] : listNames("vendor")))].map(n => opt(n)).join(""); }, { name: pi.value.trim(), kind: type === "income" ? "buyer" : "seller" }); };
   const pl = $("[data-pullshop]", el); if (pl) pl.onclick = async () => { let xs; try { xs = await pickUnrecorded(d.items.map(i => i.shopId).filter(Boolean)); } catch (e) { return toast(e.message, "bad"); } if (!xs) return;
     const defCat = cats.find(c => /วัตถุดิบ|อาหาร|ต้นทุน/.test(c)) || cats[0] || "";
     if (d.items.length === 1 && !d.items[0].name && !num(d.items[0].price)) d.items = [];
@@ -1165,7 +1169,12 @@ function partnerModal(p, after, preset) {
     ${!isNew ? `<label class="check" style="margin-top:10px"><input type="checkbox" name="renameDocs" checked> ถ้าเปลี่ยนชื่อ ให้เปลี่ยนชื่อในเอกสารเดิมด้วย</label>` : ""}`,
     foot: `${isNew ? "" : `<div class="left"><button class="btn danger" data-pdel>${icon("trash")}</button></div>`}<button class="btn" data-close>ยกเลิก</button><button class="btn primary" data-psave>${icon("check")} บันทึก</button>` });
   const sv = $("[data-psave]", m.el); sv.onclick = () => withBtn(sv, async () => { const f = formData(m.el); const k = $("[name=kind]:checked", m.el); f.kind = k ? k.value : "";
-    const r = isNew ? await bapi("POST", "/partners", f) : await bapi("PUT", "/partners/" + p.id, f); await loadPartners(true); toast("บันทึกคู่ค้าแล้ว"); m.close(); after && after(f.name, r); }).catch(() => {});
+    // ชื่อซ้ำกับคู่ค้าที่มีอยู่ → อัปเดตข้อมูลรายเดิมแทนการสร้างใหม่
+    const dup = isNew && (S.partners || []).find(x => x.name.trim().toLowerCase() === String(f.name || "").trim().toLowerCase());
+    if (dup && !await confirmBox(`มีคู่ค้า "${dup.name}" อยู่แล้ว\nอัปเดตข้อมูลของรายเดิมด้วยข้อมูลที่กรอกนี้?`, { okText: "อัปเดตรายเดิม" })) return;
+    const r = dup ? await bapi("PUT", "/partners/" + dup.id, { ...f, contact: f.contact || dup.contact, phone: f.phone || dup.phone, taxId: f.taxId || dup.taxId, address: f.address || dup.address, note: f.note || dup.note })
+      : isNew ? await bapi("POST", "/partners", f) : await bapi("PUT", "/partners/" + p.id, f);
+    await loadPartners(true); toast(dup ? "อัปเดตคู่ค้าเดิมแล้ว" : "บันทึกคู่ค้าแล้ว"); m.close(); after && after(f.name, r); }).catch(() => {});
   const dl = $("[data-pdel]", m.el); if (dl) dl.onclick = async () => { if (!await confirmBox(`ลบคู่ค้า "${p.name}"? (เอกสารเดิมยังอยู่ ไม่ถูกลบ)`, { danger: true, okText: "ลบ" })) return; try { await bapi("DELETE", "/partners/" + p.id); await loadPartners(true); toast("ลบแล้ว"); m.close(); after && after(); } catch (e) { toast(e.message, "bad"); } };
 }
 BRANCH_PAGES.partners = { title: () => "คู่ค้า", state: { kind: "", q: "", sort: "amt" }, async render(c) {
@@ -1207,34 +1216,55 @@ BRANCH_PAGES.partners = { title: () => "คู่ค้า", state: { kind: "", 
       try { const r = await bapi("POST", "/partners/import"); toast(r.added.length ? "นำเข้าแล้ว " + r.added.length + " ราย" : "ไม่มีชื่อใหม่ให้นำเข้า"); self.render(c); } catch (e) { toast(e.message, "bad"); } }; }
 } };
 // รายละเอียดคู่ค้า: ค่าอะไรบ้าง (แยกตามรายการ / หมวด / เอกสาร) ในช่วงวันที่ที่เลือก
-async function partnerDetail(name, after) {
-  let d; try { d = await bapi("GET", "/partners/detail?name=" + encodeURIComponent(name) + "&" + rq()); } catch (e) { return toast(e.message, "bad"); }
-  const ed = canEdit(["income", "expense", "invest"]), p = d.partner; let tab = "items", ty = d.expense && d.income ? "all" : d.income ? "income" : "expense";
-  const m = openModal({ size: "lg", title: esc(d.name), body: `<div class="row wrap" style="gap:8px;margin-bottom:10px">${p ? `<span class="chip ${PK[p.kind][1]}">${PK[p.kind][0]}</span>${p.contact ? `<span class="small">${esc(p.contact)}</span>` : ""}${p.phone ? `<a class="small" href="tel:${esc(p.phone)}">${esc(p.phone)}</a>` : ""}${p.taxId ? `<span class="small muted">เลขภาษี ${esc(p.taxId)}</span>` : ""}` : `<span class="chip plain">ยังไม่ได้บันทึกเป็นคู่ค้า</span>`}<span class="grow"></span><span class="small muted">${thDate(d.from)} – ${thDate(d.to)}</span></div>
-    <div class="mini-kpis">${d.expense ? `<div class="mini-kpi"><div class="l">ร้านซื้อ (รายจ่าย)</div><div class="v neg">${baht(d.expense)}</div></div>` : ""}${d.income ? `<div class="mini-kpi"><div class="l">ร้านขาย (รายรับ)</div><div class="v pos">${baht(d.income)}</div></div>` : ""}<div class="mini-kpi"><div class="l">เอกสาร</div><div class="v">${d.records.length} ใบ</div></div>${d.payable ? `<div class="mini-kpi"><div class="l">ค้างจ่าย</div><div class="v neg">${baht(d.payable)}</div></div>` : ""}${d.receivable ? `<div class="mini-kpi"><div class="l">ค้างรับ</div><div class="v">${baht(d.receivable)}</div></div>` : ""}</div>
-    <div class="row wrap" style="gap:8px;margin:14px 0 10px"><div class="seg" data-tabs>${[["items", "แยกตามรายการ"], ["cats", "แยกตามหมวด"], ["docs", "เอกสาร"]].map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? "on" : ""}">${l}</button>`).join("")}</div>
-      ${d.expense && d.income ? `<div class="seg sm" data-tys>${[["all", "ทั้งหมด"], ["expense", "รายจ่าย"], ["income", "รายรับ"]].map(([k, l]) => `<button data-ty="${k}" class="${ty === k ? "on" : ""}">${l}</button>`).join("")}</div>` : ""}</div>
-    <div data-pdb></div>`,
-    foot: `<div class="left">${p && ed ? `<button class="btn" data-edp>${icon("edit")} แก้ไขข้อมูลคู่ค้า</button>` : ""}${!p && ed ? `<button class="btn" data-addp>${icon("plus")} บันทึกเป็นคู่ค้า</button>` : ""}</div><button class="btn" data-csv>${icon("download")} CSV</button><button class="btn primary" data-close>ปิด</button>` });
-  const okT = t => ty === "all" || (ty === "income" ? t === "income" : t !== "income"), tyChip = t => d.expense && d.income ? `<span class="chip ${TYPE[t].chip} plain">${t === "income" ? "รับ" : "จ่าย"}</span> ` : "";
-  const draw = () => { const B = $("[data-pdb]", m.el);
-    if (tab === "items") { const L = d.items.filter(i => okT(i.type)), tot = L.reduce((a, i) => a + i.amount, 0);
+// รายละเอียดคู่ค้า: เอกสารรายรับ-รายจ่ายทั้งหมดของรายนี้ (เลือกช่วงเวลาได้) + แยกตามรายการ / หมวด
+async function partnerDetail(name, after, opt0) {
+  const tdy = today(), ym = tdy.slice(0, 7), pm = (() => { const d = new Date(+ym.slice(0, 4), +ym.slice(5, 7) - 2, 1); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"); })();
+  const lastDay = m2 => m2 + "-" + String(new Date(+m2.slice(0, 4), +m2.slice(5, 7), 0).getDate()).padStart(2, "0");
+  const PR = { all: ["ทั้งหมด", "", ""], m: ["เดือนนี้", ym + "-01", tdy], pm: ["เดือนก่อน", pm + "-01", lastDay(pm)], y: ["ปีนี้", tdy.slice(0, 4) + "-01-01", tdy], c: ["กำหนดเอง"] };
+  const st = { per: (opt0 && opt0.per) || "all", from: (opt0 && opt0.from) || ym + "-01", to: (opt0 && opt0.to) || tdy, tab: (opt0 && opt0.tab) || "docs", ty: "" };
+  const ed = canEdit(["income", "expense", "invest"]);
+  const m = openModal({ size: "lg", title: esc(name), body: `<div data-pdh></div><div class="row wrap pd-per" style="gap:8px;margin:10px 0"><div class="seg sm">${Object.entries(PR).map(([k, [l]]) => `<button data-per="${k}" class="${st.per === k ? "on" : ""}">${l}</button>`).join("")}</div>
+      <span data-cust class="row" style="gap:6px" ${st.per === "c" ? "" : "hidden"}><input type="date" class="input sm" data-pf value="${st.from}"><span class="muted">–</span><input type="date" class="input sm" data-pt value="${st.to}"></span></div>
+    <div data-pdk></div><div class="row wrap" style="gap:8px;margin:14px 0 10px"><div class="seg" data-tabs>${[["docs", "เอกสาร"], ["items", "แยกตามรายการ"], ["cats", "แยกตามหมวด"]].map(([k, l]) => `<button data-tab="${k}" class="${st.tab === k ? "on" : ""}">${l}</button>`).join("")}</div><span data-tyw></span></div>
+    <div data-pdb><div class="boot" style="height:120px"><div class="spinner"></div></div></div>`,
+    foot: `<div class="left" data-pfoot></div><button class="btn" data-csv>${icon("download")} CSV</button><button class="btn primary" data-close>ปิด</button>` });
+  let d = null;
+  const okT = t => st.ty === "all" || (st.ty === "income" ? t === "income" : t !== "income"), tyChip = t => d.expense && d.income ? `<span class="chip ${TYPE[t].chip} plain">${t === "income" ? "รับ" : "จ่าย"}</span> ` : "";
+  const drawBody = () => { const B = $("[data-pdb]", m.el);
+    if (st.tab === "items") { const L = d.items.filter(i => okT(i.type)), tot = L.reduce((a, i) => a + i.amount, 0);
       B.innerHTML = L.length ? `<div class="tbl-wrap"><table class="tbl pd-items"><thead><tr><th>รายการ</th><th class="num">จำนวนรวม</th><th class="num">ราคาเฉลี่ย</th><th class="num">ล่าสุด</th><th class="num">ยอดรวม</th></tr></thead><tbody>
         ${L.map(i => `<tr><td>${tyChip(i.type)}<b>${esc(i.name)}</b><div class="small muted">${esc(i.category)} · ${i.n} ครั้ง${i.minP != null && i.maxP != null && Math.abs(i.maxP - i.minP) > 0.004 ? ` · ราคา ${fmt(i.minP)}–${fmt(i.maxP)}` : ""}</div></td>
           <td class="num">${i.qty ? fmtQ(i.qty) + " " + esc(i.unit) : "-"}</td><td class="num">${i.qty ? fmt(i.amount / i.qty) : "-"}</td><td class="num small">${i.qty ? fmt(i.lastPrice) : ""}<div class="muted">${thDate(i.last, true)}</div></td><td class="num"><b>${fmt(i.amount)}</b><div class="small muted">${tot ? Math.round(i.amount / tot * 100) : 0}%</div></td></tr>`).join("")}</tbody>
         <tfoot><tr><td>${L.length} รายการ</td><td></td><td></td><td></td><td class="num">${fmt(tot)}</td></tr></tfoot></table></div>` : emptyBox("ไม่มีรายการในช่วงนี้", "list"); }
-    else if (tab === "cats") { const L = d.categories.filter(x => okT(x.type)), tot = L.reduce((a, x) => a + x.amount, 0);
+    else if (st.tab === "cats") { const L = d.categories.filter(x => okT(x.type)), tot = L.reduce((a, x) => a + x.amount, 0);
       B.innerHTML = L.length ? `<div class="pd-cats">${L.map(x => `<div class="pd-cat"><div class="row"><span class="grow">${tyChip(x.type)}${esc(x.category)} <span class="muted small">· ${x.n} รายการ</span></span><b>${fmt(x.amount)}</b></div><div class="pt-bar"><i class="${x.type === "income" ? "i" : "e"}" style="width:${tot ? x.amount / tot * 100 : 0}%"></i></div></div>`).join("")}</div>` : emptyBox("ไม่มีรายการในช่วงนี้", "list"); }
-    else { const L = d.records.filter(r => okT(r.type));
-      B.innerHTML = L.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>วันที่</th><th>เลขที่</th><th>รายละเอียด</th><th class="num">ยอด</th><th>สถานะ</th></tr></thead><tbody>
-        ${L.map(r => `<tr class="click" data-rid="${r.id}" data-rt="${r.type}"><td>${thDate(r.date, true)}</td><td class="doc">${esc(r.docNo)}</td><td>${tyChip(r.type)}${esc(r.description || r.category)}<div class="small muted">${esc(r.category)}</div></td><td class="num"><b>${fmt(r.total)}</b></td><td>${statusChip(r)}</td></tr>`).join("")}</tbody></table></div>` : emptyBox("ไม่มีเอกสารในช่วงนี้", "list");
-      $$("[data-rid]", B).forEach(tr => { tr.onclick = () => openDoc(tr.dataset.rt, tr.dataset.rid, () => { m.close(); partnerDetail(name, after); }); }); } };
-  draw();
-  $$("[data-tab]", m.el).forEach(b => { b.onclick = () => { tab = b.dataset.tab; $$("[data-tab]", m.el).forEach(x => x.classList.toggle("on", x === b)); draw(); }; });
-  $$("[data-ty]", m.el).forEach(b => { b.onclick = () => { ty = b.dataset.ty; $$("[data-ty]", m.el).forEach(x => x.classList.toggle("on", x === b)); draw(); }; });
-  const ep = $("[data-edp]", m.el); if (ep) ep.onclick = () => { m.close(); partnerModal(p, after); };
-  const ap = $("[data-addp]", m.el); if (ap) ap.onclick = () => { m.close(); partnerModal(null, after, { name: d.name, kind: d.income && !d.expense ? "buyer" : d.income && d.expense ? "both" : "seller" }); };
-  $("[data-csv]", m.el).onclick = () => downloadCSV("คู่ค้า-" + d.name + ".csv", [["ประเภท", "รายการ", "หมวด", "จำนวนรวม", "หน่วย", "ราคาเฉลี่ย", "ครั้ง", "ยอดรวม"], ...d.items.map(i => [i.type === "income" ? "รายรับ" : "รายจ่าย", i.name, i.category, i.qty, i.unit, i.qty ? r2(i.amount / i.qty) : "", i.n, i.amount])]);
+    else { const L = d.records.filter(r => okT(r.type)), ti = L.filter(r => r.type === "income").reduce((a, r) => a + r.total, 0), te = L.filter(r => r.type !== "income").reduce((a, r) => a + r.total, 0);
+      B.innerHTML = L.length ? `<div class="tbl-wrap"><table class="tbl pd-docs"><thead><tr><th>วันที่ / เลขที่</th><th>รายละเอียด</th><th class="num">ยอด</th></tr></thead><tbody>
+        ${L.map(r => `<tr class="click" data-rid="${r.id}" data-rt="${r.type}"><td style="white-space:nowrap">${thDate(r.date, true)}<div class="small muted doc">${esc(r.docNo)}</div></td>
+          <td>${tyChip(r.type)}${esc(r.description || r.category || "-")}<div class="small muted">${esc(r.category)}${r.paymentChannel ? " · " + esc(r.paymentChannel) : ""}</div><div style="margin-top:3px">${statusChip(r)}</div></td>
+          <td class="num"><b class="${r.type === "income" ? "pos" : ""}">${r.type === "income" ? "+" : "−"}${fmt(r.total)}</b></td></tr>`).join("")}</tbody>
+        <tfoot><tr><td>${L.length} ใบ</td><td class="small">${ti ? "รับ " + fmt(ti) : ""}${ti && te ? " · " : ""}${te ? "จ่าย " + fmt(te) : ""}</td><td class="num">${ti && te ? fmt(ti - te) : fmt(ti || te)}</td></tr></tfoot></table></div>` : emptyBox("ไม่มีเอกสารในช่วงนี้", "list");
+      $$("[data-rid]", B).forEach(tr => { tr.onclick = () => openDoc(tr.dataset.rt, tr.dataset.rid, () => { m.close(); partnerDetail(name, after, st); }); }); } };
+  const load = async () => { $("[data-pdb]", m.el).innerHTML = `<div class="boot" style="height:120px"><div class="spinner"></div></div>`;
+    const [f, t] = st.per === "c" ? [st.from, st.to] : [PR[st.per][1], PR[st.per][2]];
+    try { d = await bapi("GET", "/partners/detail?name=" + encodeURIComponent(name) + (f ? "&from=" + f + "&to=" + t : "")); } catch (e) { toast(e.message, "bad"); return; }
+    const p = d.partner;
+    $("[data-pdh]", m.el).innerHTML = `<div class="row wrap" style="gap:8px">${p ? `<span class="chip ${PK[p.kind][1]}">${PK[p.kind][0]}</span>${p.contact ? `<span class="small">${esc(p.contact)}</span>` : ""}${p.phone ? `<a class="small" href="tel:${esc(p.phone)}">${esc(p.phone)}</a>` : ""}${p.taxId ? `<span class="small muted">เลขภาษี ${esc(p.taxId)}</span>` : ""}` : `<span class="chip plain">ยังไม่ได้บันทึกเป็นคู่ค้า</span>`}</div>`;
+    $("[data-pdk]", m.el).innerHTML = `<div class="mini-kpis">${d.expense || !d.income ? `<div class="mini-kpi"><div class="l">ร้านซื้อ (รายจ่าย)</div><div class="v neg">${baht(d.expense)}</div></div>` : ""}${d.income ? `<div class="mini-kpi"><div class="l">ร้านขาย (รายรับ)</div><div class="v pos">${baht(d.income)}</div></div>` : ""}<div class="mini-kpi"><div class="l">เอกสาร</div><div class="v">${d.records.length} ใบ</div><div class="small muted">${f ? thDate(f, true) + " – " + thDate(t, true) : "ทั้งหมดที่เคยมี"}</div></div>${d.payable ? `<div class="mini-kpi"><div class="l">ค้างจ่าย (ทั้งหมด)</div><div class="v neg">${baht(d.payable)}</div></div>` : ""}${d.receivable ? `<div class="mini-kpi"><div class="l">ค้างรับ (ทั้งหมด)</div><div class="v">${baht(d.receivable)}</div></div>` : ""}</div>`;
+    if (!st.ty || (st.ty !== "all" && !(d.expense && d.income))) st.ty = d.expense && d.income ? "all" : d.income ? "income" : "expense";
+    $("[data-tyw]", m.el).innerHTML = d.expense && d.income ? `<div class="seg sm">${[["all", "ทั้งหมด"], ["expense", "รายจ่าย"], ["income", "รายรับ"]].map(([k, l]) => `<button data-ty="${k}" class="${st.ty === k ? "on" : ""}">${l}</button>`).join("")}</div>` : "";
+    $$("[data-ty]", m.el).forEach(b => { b.onclick = () => { st.ty = b.dataset.ty; $$("[data-ty]", m.el).forEach(x => x.classList.toggle("on", x === b)); drawBody(); }; });
+    $("[data-pfoot]", m.el).innerHTML = `${p && ed ? `<button class="btn" data-edp>${icon("edit")} แก้ไขข้อมูลคู่ค้า</button>` : ""}${!p && ed ? `<button class="btn" data-addp>${icon("plus")} บันทึกเป็นคู่ค้า</button>` : ""}`;
+    const ep = $("[data-edp]", m.el); if (ep) ep.onclick = () => partnerModal(p, nn => { m.close(); after && after(); if (nn) partnerDetail(nn, after, st); });
+    const ap = $("[data-addp]", m.el); if (ap) ap.onclick = () => partnerModal(null, () => { m.close(); after && after(); partnerDetail(name, after, st); }, { name: d.name, kind: d.income && !d.expense ? "buyer" : d.income && d.expense ? "both" : "seller" });
+    drawBody(); };
+  $$("[data-per]", m.el).forEach(b => { b.onclick = () => { st.per = b.dataset.per; $$("[data-per]", m.el).forEach(x => x.classList.toggle("on", x === b)); $("[data-cust]", m.el).hidden = st.per !== "c"; load(); }; });
+  $("[data-pf]", m.el).onchange = e => { st.from = e.target.value; if (st.to < st.from) { st.to = st.from; $("[data-pt]", m.el).value = st.to; } load(); };
+  $("[data-pt]", m.el).onchange = e => { st.to = e.target.value; load(); };
+  $$("[data-tab]", m.el).forEach(b => { b.onclick = () => { st.tab = b.dataset.tab; $$("[data-tab]", m.el).forEach(x => x.classList.toggle("on", x === b)); if (d) drawBody(); }; });
+  $("[data-csv]", m.el).onclick = () => { if (!d) return; if (st.tab === "docs") downloadCSV("คู่ค้า-" + d.name + "-เอกสาร.csv", [["วันที่", "เลขที่", "ประเภท", "รายละเอียด", "หมวด", "ยอด", "สถานะ"], ...d.records.map(r => [r.date, r.docNo, r.type === "income" ? "รายรับ" : "รายจ่าย", r.description, r.category, r.total, r.settledAt ? "ชำระแล้ว" : r.dueDate ? "ค้างชำระ" : "ชำระแล้ว"])]);
+    else downloadCSV("คู่ค้า-" + d.name + ".csv", [["ประเภท", "รายการ", "หมวด", "จำนวนรวม", "หน่วย", "ราคาเฉลี่ย", "ครั้ง", "ยอดรวม"], ...d.items.map(i => [i.type === "income" ? "รายรับ" : "รายจ่าย", i.name, i.category, i.qty, i.unit, i.qty ? r2(i.amount / i.qty) : "", i.n, i.amount])]); };
+  load();
 }
 function printDoc(d) {
   const T = TYPE[d.type], t = calcDoc({ ...d, items: d.items.map(i => ({ ...i })) });
