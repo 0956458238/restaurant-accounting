@@ -1001,3 +1001,6 @@ input[data-dv], select[data-dv] { background: #eef1f5 !important; color: #5b6578
 .pd-cats { display: flex; flex-direction: column; gap: 12px; } .pd-cat .pt-bar { max-width: none; height: 8px; }
 .mini-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
 @media (max-width: 640px) { .pd-items th:nth-child(3), .pd-items td:nth-child(3), .pd-items th:nth-child(4), .pd-items td:nth-child(4) { display: none; } .pd-items td:first-child { min-width: 150px; } .pd-items tfoot td[colspan] { } }
+.combo.has-arrow .input { padding-right: 38px; }
+.combo-arrow { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 32px; height: 32px; border: 0; background: transparent; color: var(--muted); font-size: 16px; cursor: pointer; border-radius: 8px; }
+.combo-arrow:hover { background: var(--surface-2); color: var(--text); }

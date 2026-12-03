@@ -1125,8 +1125,11 @@ const PK = { buyer: ["ผู้ซื้อ (ลูกค้า)", "blue"], sell
 function comboBox(inp, getOpts, onPick) {
   if (!inp || inp.readOnly || inp._combo) return; inp._combo = true;
   const wrap = inp.closest(".combo") || inp.parentElement; const dd = document.createElement("div"); dd.className = "combo-dd"; dd.hidden = true; wrap.appendChild(dd);
-  let hi = -1, shown = [];
-  const draw = () => { const q = inp.value.trim().toLowerCase(), all = getOpts();
+  const arrow = document.createElement("button"); arrow.type = "button"; arrow.className = "combo-arrow"; arrow.innerHTML = "▾"; arrow.title = "แสดงรายชื่อทั้งหมด"; wrap.appendChild(arrow); wrap.classList.add("has-arrow");
+  let hi = -1, shown = [], showAll = false;
+  arrow.addEventListener("mousedown", e => e.preventDefault());
+  arrow.onclick = () => { if (!dd.hidden && showAll) { dd.hidden = true; return; } showAll = true; hi = -1; draw(); inp.focus({ preventScroll: true }); };
+  const draw = () => { const q = showAll ? "" : inp.value.trim().toLowerCase(), all = getOpts();
     const exact = all.some(o => o.name.toLowerCase() === q);
     shown = (q && !exact ? all.filter(o => (o.name + " " + (o.sub || "")).toLowerCase().includes(q)) : all).slice(0, 60);
     dd.innerHTML = shown.length ? shown.map((o, k) => { const n = esc(o.name), i = q && !exact ? o.name.toLowerCase().indexOf(q) : -1;
@@ -1134,16 +1137,19 @@ function comboBox(inp, getOpts, onPick) {
       : `<div class="combo-empty">${all.length ? "ไม่พบ “" + esc(inp.value) + "” — ใช้ชื่อที่พิมพ์ได้เลย" : "ยังไม่มีรายชื่อ — กด “+ เพิ่มคู่ค้า”"}</div>`;
     dd.hidden = false; };
   const pick = o => { inp.value = o.name; dd.hidden = true; inp.dispatchEvent(new Event("input", { bubbles: true })); onPick && onPick(o); };
-  inp.addEventListener("focus", () => { hi = -1; draw(); });
+  inp.addEventListener("focus", () => { hi = -1; showAll = true; draw(); }); // แตะช่อง = เห็นทั้งหมด (เปลี่ยนชื่อได้ง่าย)
   inp.addEventListener("click", () => { if (dd.hidden) draw(); });
-  inp.addEventListener("input", e => { if (e.isTrusted === false && dd.hidden) return; hi = -1; draw(); });
+  inp.addEventListener("input", e => { if (e.isTrusted === false && dd.hidden) return; hi = -1; showAll = false; draw(); });
   inp.addEventListener("blur", () => setTimeout(() => { dd.hidden = true; }, 150));
   inp.addEventListener("keydown", e => { if (dd.hidden) return; if (e.key === "ArrowDown") { hi = Math.min(shown.length - 1, hi + 1); draw(); e.preventDefault(); } else if (e.key === "ArrowUp") { hi = Math.max(0, hi - 1); draw(); e.preventDefault(); } else if (e.key === "Enter" && hi >= 0) { pick(shown[hi]); e.preventDefault(); } else if (e.key === "Escape") dd.hidden = true; });
   dd.addEventListener("mousedown", e => e.preventDefault());
   dd.addEventListener("click", e => { const o = e.target.closest("[data-k]"); if (o) pick(shown[Number(o.dataset.k)]); });
 }
-const partnerOpts = type => { const ps = (S.partners || []).filter(p => p.active && (p.kind === "both" || p.kind === (type === "income" ? "buyer" : "seller")));
-  const names = new Set(ps.map(p => p.name)); return ps.map(p => ({ name: p.name, sub: [p.contact, p.phone].filter(Boolean).join(" · ") })).concat(type === "income" ? [] : listNames("vendor").filter(n => !names.has(n)).map(n => ({ name: n, sub: "ร้านค้า" }))); };
+const partnerOpts = type => { const want = type === "income" ? "buyer" : "seller", ps = (S.partners || []).filter(p => p.active);
+  const fit = p => p.kind === "both" || p.kind === want;
+  const sorted = ps.filter(fit).sort((a, b) => a.name.localeCompare(b.name, "th")).concat(ps.filter(p => !fit(p)).sort((a, b) => a.name.localeCompare(b.name, "th")));
+  const names = new Set(ps.map(p => p.name));
+  return sorted.map(p => ({ name: p.name, sub: [fit(p) ? "" : PK[p.kind][0], p.contact, p.phone].filter(Boolean).join(" · ") })).concat(type === "income" ? [] : listNames("vendor").filter(n => !names.has(n)).map(n => ({ name: n, sub: "ร้านค้า" }))); };
 const partnerNames = type => (S.partners || []).filter(p => p.active && (p.kind === "both" || p.kind === (type === "income" ? "buyer" : "seller"))).map(p => p.name);
 async function loadPartners(force) { if (!S.partners || force || S.partnersBid !== S.bid) { try { S.partners = (await bapi("GET", "/partners")).partners; S.partnersBid = S.bid; } catch (e) { S.partners = []; } } return S.partners; }
 function partnerModal(p, after, preset) {
@@ -1164,7 +1170,7 @@ function partnerModal(p, after, preset) {
 }
 BRANCH_PAGES.partners = { title: () => "คู่ค้า", state: { kind: "", q: "", sort: "amt" }, async render(c) {
   const st = this.state, self = this, ed = canEdit(["income", "expense", "invest"]);
-  c.innerHTML = `<div class="page-head"><div class="grow"><h2>คู่ค้า</h2><div class="muted small">สรุปยอดซื้อ-ขายของแต่ละเจ้า · แตะชื่อเพื่อดูว่ามีค่าอะไรบ้าง</div></div>${rangeBar()}${ed ? `<button class="btn primary" data-new>${icon("plus")} เพิ่มคู่ค้า</button>` : ""}</div>
+  c.innerHTML = `<div class="page-head"><div class="grow"><h2>คู่ค้า</h2><div class="muted small">สรุปยอดซื้อ-ขายของแต่ละเจ้า · แตะชื่อเพื่อดูว่ามีค่าอะไรบ้าง</div></div>${rangeBar()}${ed ? `<button class="btn" data-imp hidden></button><button class="btn primary" data-new>${icon("plus")} เพิ่มคู่ค้า</button>` : ""}</div>
     <div class="mini-kpis" data-pk4></div>
     <div class="row wrap" style="gap:8px;margin:12px 0"><div class="seg">${[["", "ทั้งหมด"], ["seller", "ผู้ขาย (ร้านซื้อ)"], ["buyer", "ผู้ซื้อ (ร้านขาย)"], ["none", "ยังไม่บันทึกเป็นคู่ค้า"]].map(([k, l]) => `<button data-pk="${k}" class="${st.kind === k ? "on" : ""}">${l}</button>`).join("")}</div>
       <input class="input" data-pq placeholder="ค้นหาชื่อ / เบอร์" value="${esc(st.q)}" style="max-width:220px">
@@ -1182,7 +1188,7 @@ BRANCH_PAGES.partners = { title: () => "คู่ค้า", state: { kind: "", 
       && (!q || (r.name + " " + r.phone).toLowerCase().includes(q)))
       .sort((a, b) => st.sort === "name" ? a.name.localeCompare(b.name, "th") : st.sort === "last" ? (b.lastDate || "").localeCompare(a.lastDate || "") : st.sort === "exp" ? b.expense - a.expense : st.sort === "inc" ? b.income - a.income : st.sort === "due" ? (b.payable + b.receivable) - (a.payable + a.receivable) : (b.expense + b.income) - (a.expense + a.income));
     $("[data-pb]", c).innerHTML = list.length ? `<div class="card"><div class="tbl-wrap"><table class="tbl pt-tbl"><thead><tr><th>คู่ค้า</th><th class="num">ร้านซื้อ (รายจ่าย)</th><th class="num">ร้านขาย (รายรับ)</th><th class="num">ค้างชำระ</th><th>เอกสาร</th><th></th></tr></thead><tbody>
-      ${list.map(r => `<tr class="click ${r.active ? "" : "muted"}" data-pn="${esc(r.name)}"><td><div class="row" style="gap:6px;flex-wrap:wrap"><b>${esc(r.name)}</b>${r.partnerId ? `<span class="chip ${PK[r.kind][1]} plain">${PK[r.kind][0]}</span>` : `<span class="chip plain" title="ชื่อนี้มีในเอกสาร แต่ยังไม่ได้บันทึกเป็นคู่ค้า">ยังไม่บันทึก</span>`}</div>
+      ${list.map(r => `<tr class="click ${r.active ? "" : "muted"}" data-pn="${esc(r.name)}"><td><div class="row" style="gap:6px;flex-wrap:wrap"><b>${esc(r.name)}</b>${r.partnerId ? `<span class="chip ${PK[r.kind][1]} plain">${PK[r.kind][0]}</span>` : (r.manual ? `<span class="chip plain" title="ชื่อนี้มีในเอกสาร แต่ยังไม่ได้บันทึกเป็นคู่ค้า">ยังไม่บันทึก</span>` : `<span class="chip plain" title="ชื่อจากเอกสารที่ระบบสร้าง (POS / เงินเดือน / เบิกเงิน / โอนสต็อก)">จากระบบ</span>`)}</div>
           ${r.expense + r.income ? `<div class="pt-bar"><i class="e" style="width:${r.expense / mx * 100}%"></i><i class="i" style="width:${r.income / mx * 100}%"></i></div>` : ""}${r.phone ? `<div class="small muted">${esc(r.phone)}</div>` : ""}</td>
         <td class="num">${r.expense ? `<b>${fmt(r.expense)}</b>` : `<span class="muted">-</span>`}</td><td class="num">${r.income ? `<b class="pos">${fmt(r.income)}</b>` : `<span class="muted">-</span>`}</td>
         <td class="num">${r.payable ? `<span class="neg">จ่าย ${fmt(r.payable)}</span>` : ""}${r.receivable ? `<div>รับ ${fmt(r.receivable)}</div>` : ""}${!r.payable && !r.receivable ? `<span class="muted">-</span>` : ""}</td>
@@ -1195,6 +1201,10 @@ BRANCH_PAGES.partners = { title: () => "คู่ค้า", state: { kind: "", 
   $("[data-psort]", c).onchange = e => { st.sort = e.target.value; draw(); };
   const pq = $("[data-pq]", c); pq.oninput = debounce(() => { st.q = pq.value; draw(); }, 200);
   const nw = $("[data-new]", c); if (nw) nw.onclick = () => partnerModal(null, () => self.render(c), { kind: st.kind === "buyer" ? "buyer" : "seller" });
+  const un = rows.filter(r => !r.partnerId && r.manual).length, ib = $("[data-imp]", c);
+  if (ib) { ib.hidden = !un; ib.innerHTML = `${icon("download")} นำเข้าชื่อจากเอกสาร (${un})`;
+    ib.onclick = async () => { if (!await confirmBox(`บันทึกชื่อในเอกสารที่ยังไม่เป็นคู่ค้า ${un} ราย เข้าเป็นคู่ค้า?\n• มีแต่รายรับ = ผู้ซื้อ · มีแต่รายจ่าย = ผู้ขาย · มีทั้งสอง = ทั้งสอง\n• ไม่รวมเอกสารที่ระบบสร้างเอง (POS / เงินเดือน / เบิกเงิน / โอนสต็อก)\n• แก้ประเภท/ข้อมูลติดต่อทีหลังได้`, { okText: "นำเข้า" })) return;
+      try { const r = await bapi("POST", "/partners/import"); toast(r.added.length ? "นำเข้าแล้ว " + r.added.length + " ราย" : "ไม่มีชื่อใหม่ให้นำเข้า"); self.render(c); } catch (e) { toast(e.message, "bad"); } }; }
 } };
 // รายละเอียดคู่ค้า: ค่าอะไรบ้าง (แยกตามรายการ / หมวด / เอกสาร) ในช่วงวันที่ที่เลือก
 async function partnerDetail(name, after) {
