@@ -994,3 +994,4 @@ input[data-dv], select[data-dv] { background: #eef1f5 !important; color: #5b6578
 .pay-row { display: flex; align-items: center; gap: 10px; padding: 7px 10px; font-size: 13.5px; border-bottom: 1px solid var(--border); } .pay-row:last-child { border-bottom: 0; }
 .pay-row b { font-variant-numeric: tabular-nums; } .pay-row.tot { background: var(--surface-2); } .pay-d { color: var(--muted); white-space: nowrap; min-width: 64px; }
 @media (max-width: 600px) { .settle-form { grid-template-columns: 1fr 1fr; } .settle-form label.wide { grid-column: 1 / -1; } .settle-form .btn { grid-column: 1 / -1; } }
+.wd-cell { display: inline-flex; align-items: center; gap: 2px; }
