@@ -1711,6 +1711,64 @@ const PO_PRINT_CSS = `.po-meta{display:grid;grid-template-columns:repeat(4,1fr);
 .po-t .nt{display:block;font-size:11.5px;color:#7b8597;margin-top:2px}.po-t .cat{color:#4a5567;font-size:12px}.po-st{display:inline-block;padding:1px 8px;border-radius:99px;background:#fff3e0;color:#b45309;font-weight:600}.po-st.ok{background:#e7f7ee;color:#0f7a40}.po-st.no{background:#fdecec;color:#c0262d}
 .po-rej{margin-top:12px;font-size:12px;color:#7b8597;border:1px dashed #d6dbe4;border-radius:8px;padding:8px 10px}.po-sum{margin-top:8px;text-align:right;font-size:13px}
 .sig{margin-top:56px}.sig div{font-size:12.5px}.small{font-size:11.5px}`;
+/* v4.0.3 ฟอร์มกระดาษรายเดือน (A4 แนวนอน · 1 เดือน/แผ่น): ใบเบิกวัตถุดิบ / ใบนับสต็อก — ดึงรายการจากสต็อก + แถวว่างให้เติม */
+async function paperFormModal() {
+  let items; try { items = (await bapi("GET", "/stock/items")).items.filter(i => i.active); } catch (e) { return toast(e.message, "bad"); }
+  const cats = [...new Set(items.map(i => i.category || NOCAT))].sort((a, b) => a.localeCompare(b, "th"));
+  const now = today().slice(0, 7), nx = (() => { const d = new Date(+now.slice(0, 4), +now.slice(5, 7), 1); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"); })();
+  const m = openModal({ title: "🖨 ฟอร์มกระดาษ (A4 แนวนอน · 1 เดือน/แผ่น)", body: `<div class="field"><span style="display:block;font-size:13px;color:var(--text-2);margin-bottom:6px;font-weight:500">แบบฟอร์ม</span>
+      <div class="pk-kinds"><label class="pk-kind"><input type="radio" name="pfk" value="out" checked><span>📤 ใบเบิกวัตถุดิบ</span></label><label class="pk-kind"><input type="radio" name="pfk" value="count"><span>📋 ใบนับสต็อก</span></label><label class="pk-kind"><input type="radio" name="pfk" value="both"><span>📑 ทั้งสองแบบ</span></label></div></div>
+    <div class="grid g2" style="margin-top:12px"><label class="field"><span>เดือน</span><input type="month" class="input" name="month" value="${now}"></label>
+      <label class="field"><span>แถวว่างให้เขียนเพิ่ม</span><select class="input" name="blank">${[0, 3, 5, 8, 12].map(n => opt(n, n ? n + " แถว" : "ไม่มี", n === 5)).join("")}</select></label></div>
+    <div class="field" style="margin-top:12px"><span style="display:block;font-size:13px;color:var(--text-2);margin-bottom:6px;font-weight:500">หมวดที่จะพิมพ์ <a href="#" class="small" data-allc>เลือกทั้งหมด</a> · <a href="#" class="small" data-noc>ไม่เลือก</a></span>
+      <div class="row wrap" style="gap:6px">${cats.map(cn => `<label class="check chip-check"><input type="checkbox" data-pc value="${esc(cn)}" checked> ${esc(cn)} <span class="muted small">${items.filter(i => (i.category || NOCAT) === cn).length}</span></label>`).join("")}</div></div>
+    <label class="check" style="margin-top:10px"><input type="checkbox" name="split" checked> ขึ้นหน้าใหม่ทุกหมวด (แยกแผ่นให้แต่ละจุด เช่น ครัว / บาร์)</label>
+    <div class="info-box" style="margin-top:12px">หน่วยใช้ตามที่ตั้งไว้ในสินค้า (หน่วยเบิก / หน่วยนับ) · กด “พิมพ์ / บันทึก PDF” ในหน้าถัดไป แล้วเลือก <b>แนวนอน (Landscape)</b> ถ้าเครื่องพิมพ์ไม่เลือกให้เอง</div>`,
+    foot: `<button class="btn" data-close>ยกเลิก</button><button class="btn primary" data-ok>${icon("print")} สร้างฟอร์ม</button>` });
+  $("[data-allc]", m.el).onclick = e => { e.preventDefault(); $$("[data-pc]", m.el).forEach(x => { x.checked = true; }); };
+  $("[data-noc]", m.el).onclick = e => { e.preventDefault(); $$("[data-pc]", m.el).forEach(x => { x.checked = false; }); };
+  $("[data-ok]", m.el).onclick = () => { const kind = $("[name=pfk]:checked", m.el).value, month = $("[name=month]", m.el).value || now, blank = +$("[name=blank]", m.el).value, split = $("[name=split]", m.el).checked;
+    const sel = $$("[data-pc]:checked", m.el).map(x => x.value); if (!sel.length && !blank) return toast("เลือกหมวดอย่างน้อย 1 หมวด", "bad");
+    const its = items.filter(i => sel.includes(i.category || NOCAT));
+    const html = (kind === "both" ? ["out", "count"] : [kind]).map(k => paperFormHTML(k, month, its, sel, blank, split)).join('<div class="pf-break"></div>');
+    m.close(); printHTML((kind === "count" ? "ใบนับสต็อก" : kind === "out" ? "ใบเบิกวัตถุดิบ" : "ฟอร์มเบิก-นับ") + " " + thMonth(month), html, PAPER_CSS); };
+}
+function paperFormHTML(kind, month, its, cats, blank, split) {
+  const y = +month.slice(0, 4), mo = +month.slice(5, 7), nd = new Date(y, mo, 0).getDate(), WD = ["อา", "จ", "อ", "พ", "พฤ", "ศ", "ส"];
+  const days = Array.from({ length: nd }, (_, k) => { const w = new Date(y, mo - 1, k + 1).getDay(); return { d: k + 1, w, we: w === 0 || w === 6 }; });
+  const isOut = kind === "out", title = isOut ? "ใบเบิกวัตถุดิบประจำเดือน" : "ใบนับสต็อกประจำเดือน";
+  const hint = isOut ? "เขียน <b>จำนวนที่เบิก</b> ในช่องวันที่ที่เบิก (หน่วยตามช่อง “หน่วย”) · เบิกหลายรอบในวันเดียว เขียนรวมหรือใช้ + เช่น 2+1" : "เขียน <b>จำนวนคงเหลือที่นับได้</b> ในช่องวันที่ที่นับ (หน่วยตามช่อง “หน่วย”) · นับเวลาเดิมทุกวัน เช่น ก่อนปิดร้าน";
+  const head = `<div class="pf-head"><div class="pf-t"><b>${esc(title)}</b><span>${esc(S.binfo.branch.name)}</span></div>
+      <div class="pf-m"><div><small>เดือน</small><b>${thMonth(month)}</b></div><div><small>${isOut ? "ผู้รับผิดชอบ" : "ผู้นับ"}</small><i></i></div><div><small>ผู้ตรวจ</small><i></i></div></div></div><div class="pf-hint">${hint}</div>`;
+  const thead = `<thead><tr><th class="c-no" rowspan="2">#</th><th class="c-name" rowspan="2">รายการ</th><th class="c-u" rowspan="2">หน่วย</th>${days.map(x => `<th class="c-d ${x.we ? "we" : ""}">${x.d}</th>`).join("")}<th class="c-t" rowspan="2">${isOut ? "รวม" : "หมายเหตุ"}</th></tr>
+    <tr>${days.map(x => `<th class="c-w ${x.we ? "we" : ""}">${WD[x.w]}</th>`).join("")}</tr></thead>`;
+  const cells = `${days.map(x => `<td class="${x.we ? "we" : ""}"></td>`).join("")}<td class="c-t"></td>`;
+  const sig = `<tr class="pf-sig"><td colspan="3">ผู้บันทึก (ชื่อย่อ)</td>${days.map(x => `<td class="${x.we ? "we" : ""}"></td>`).join("")}<td class="c-t"></td></tr>`;
+  const row = (n, it) => `<tr><td class="c-no">${n}</td><td class="c-name">${it ? esc(it.name) : ""}</td><td class="c-u">${it ? esc(prefU(it, isOut ? "out" : "count")) : ""}</td>${cells}</tr>`;
+  const blanks = n => Array.from({ length: n }, () => row("", null)).join("");
+  const groups = cats.map(cn => ({ cn, list: its.filter(i => (i.category || NOCAT) === cn).sort((a, b) => a.name.localeCompare(b.name, "th")) })).filter(g => g.list.length);
+  const table = (rowsHtml, cap) => `${head}${cap ? `<div class="pf-cat">หมวด: ${esc(cap)}</div>` : ""}<table class="pf-tbl">${thead}<tbody>${rowsHtml}</tbody><tfoot>${sig}</tfoot></table>`;
+  if (split && groups.length) return groups.map((g, gi) => table(g.list.map((it, k) => row(k + 1, it)).join("") + blanks(blank), g.cn)).join('<div class="pf-break"></div>') + (groups.length ? "" : "");
+  let n = 0; const body = groups.map(g => `<tr class="pf-g"><td colspan="${nd + 4}">${esc(g.cn)}</td></tr>` + g.list.map(it => row(++n, it)).join("")).join("") + (blank ? `<tr class="pf-g"><td colspan="${nd + 4}">เพิ่มเติม</td></tr>` + blanks(blank) : "");
+  return table(body || blanks(Math.max(blank, 15)), "");
+}
+const PAPER_CSS = `@page { size: A4 landscape; margin: 7mm; }
+.pdoc { font-family: "IBM Plex Sans Thai","Sarabun","Noto Sans Thai","Thonburi","Leelawadee UI",Loma,sans-serif; color: #111; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.pf-head { display: flex; align-items: flex-end; gap: 16px; border-bottom: 2px solid #111; padding-bottom: 5px; }
+.pf-t { flex: 1; display: flex; flex-direction: column; } .pf-t b { font-size: 19px; letter-spacing: -.01em; } .pf-t span { font-size: 11.5px; color: #444; }
+.pf-m { display: flex; gap: 14px; } .pf-m div { display: flex; flex-direction: column; min-width: 92px; } .pf-m small { font-size: 9.5px; color: #555; } .pf-m b { font-size: 14px; } .pf-m i { display: block; border-bottom: 1px dotted #555; height: 18px; min-width: 120px; }
+.pf-hint { font-size: 10px; color: #333; margin: 4px 0 5px; } .pf-cat { font-size: 12px; font-weight: 700; margin: 0 0 4px; padding: 2px 8px; background: #111; color: #fff; display: inline-block; border-radius: 3px; }
+.pf-tbl { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 10.5px; }
+.pf-tbl th, .pf-tbl td { border: 0.6px solid #555; padding: 0 2px; height: 6.4mm; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pf-tbl thead th { background: #eef0f3; font-weight: 600; text-align: center; height: auto; padding: 1px 0; }
+.pf-tbl th.c-d { font-size: 10px; } .pf-tbl th.c-w { font-size: 7.5px; font-weight: 400; color: #444; }
+.pf-tbl .we { background: #f2f2f2; } .pf-tbl thead .we { background: #dfe3e8; }
+.pf-tbl .c-no { width: 6mm; text-align: center; color: #666; font-size: 9px; } .pf-tbl .c-name { width: 44mm; text-align: left; padding-left: 4px; font-weight: 500; } .pf-tbl .c-u { width: 11mm; text-align: center; font-size: 9.5px; color: #333; }
+.pf-tbl .c-t { width: 14mm; } .pf-tbl thead .c-t { font-size: 9.5px; }
+.pf-tbl .pf-g td { background: #e4e7eb; font-weight: 700; font-size: 10.5px; height: 5mm; padding-left: 4px; }
+.pf-tbl tfoot td { font-size: 9px; font-weight: 600; } .pf-tbl .pf-sig td { height: 7mm; border-top: 1.4px solid #111; }
+.pf-tbl thead { display: table-header-group; } .pf-tbl tfoot { display: table-footer-group; } .pf-tbl tr { page-break-inside: avoid; break-inside: avoid; }
+.pf-break { page-break-after: always; break-after: page; height: 0; }`;
 function printPO(p, direct) {
   const sp = !p.hidePrice, ok = p.lines.filter(l => l.st !== "no"), no = p.lines.filter(l => l.st === "no");
   const stCls = { approved: "ok", done: "ok", rejected: "no", cancelled: "no" }[p.status] || "";
@@ -1957,9 +2015,9 @@ BRANCH_PAGES.stock = { title: () => "สต็อกสินค้า", state: 
   const st = this.state, self = this;
   const ed = canEdit("stock"), boss = approver("stock");
   if (!boss && (st.tab === "items" || st.tab === "moves")) st.tab = "quick";
-  c.innerHTML = `<div class="page-head stock-head"><div class="grow"><h2>สต็อกสินค้า / วัตถุดิบ</h2><div class="muted small hide-m">ต้นทุนคิดแบบ FIFO (เข้าก่อน-ออกก่อน) · ซื้อผ่านเอกสารรายจ่ายที่ “ผูกสต็อก” จะรับเข้าสต็อกให้อัตโนมัติ</div></div></div>
+  c.innerHTML = `<div class="page-head stock-head"><div class="grow"><h2>สต็อกสินค้า / วัตถุดิบ</h2><div class="muted small hide-m">ต้นทุนคิดแบบ FIFO (เข้าก่อน-ออกก่อน) · ซื้อผ่านเอกสารรายจ่ายที่ “ผูกสต็อก” จะรับเข้าสต็อกให้อัตโนมัติ</div></div><button class="btn sm" data-paperform>${icon("print")} ฟอร์มกระดาษ</button></div>
     <div class="tabs"><button data-tab="quick" class="${st.tab === "quick" ? "on" : ""}">${ed ? (boss ? "เบิก / รับเข้า" : "เบิกของ") : "สินค้า"}</button><button data-tab="shop" class="${st.tab === "shop" ? "on" : ""}">${icon("check", "").replace("<svg", '<svg style="width:14px;height:14px;vertical-align:-2px"')} รายการที่จะซื้อ</button><button data-tab="usage" class="${st.tab === "usage" ? "on" : ""}">สรุปเบิกรายวัน</button>${boss ? `<button data-tab="items" class="${st.tab === "items" ? "on" : ""}">ตารางคงเหลือ</button><button data-tab="moves" class="${st.tab === "moves" ? "on" : ""}">ประวัติความเคลื่อนไหว</button>` : ""}</div><div data-body></div>`;
-  $$("[data-tab]", c).forEach(b => { b.onclick = () => { st.tab = b.dataset.tab; self.render(c); }; });
+  $$("[data-tab]", c).forEach(b => { b.onclick = () => { st.tab = b.dataset.tab; self.render(c); }; }); { const pfb = $("[data-paperform]", c); if (pfb) pfb.onclick = () => paperFormModal(); }
   if (st.tab === "quick") return stockQuick(c, st, self);
   if (st.tab === "shop") return stockShop(c, st, self);
   if (st.tab === "usage") return stockUsage(c, st, self);
