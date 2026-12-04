@@ -13,7 +13,7 @@ const crypto = require("crypto");
 const { Pool } = require("pg");
 
 const PORT = Number(process.env.PORT) || 3000;
-const BUILD_ID = "4.0.3";
+const BUILD_ID = "4.0.4";
 const INIT_ADMIN_USER = String(process.env.ADMIN_USER || "admin").trim();
 const INIT_ADMIN_PASS = String(process.env.ADMIN_PASS || "admin1234");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -327,6 +327,7 @@ async function initDb() {
     CREATE TABLE IF NOT EXISTS pos_reviews (id TEXT PRIMARY KEY, branch_id TEXT NOT NULL, group_id TEXT, order_id TEXT, source TEXT, name TEXT, rating INT NOT NULL, comment TEXT, created_at BIGINT);
     CREATE INDEX IF NOT EXISTS idx_pos_reviews_branch ON pos_reviews(branch_id, created_at);
     CREATE TABLE IF NOT EXISTS line_outbox (id TEXT PRIMARY KEY, target TEXT NOT NULL, text TEXT, created_at BIGINT, sent_at BIGINT, fail_count INT, last_error TEXT);
+    CREATE TABLE IF NOT EXISTS line_media (id TEXT PRIMARY KEY, branch_id TEXT, data TEXT NOT NULL, created_at BIGINT);
     CREATE INDEX IF NOT EXISTS idx_line_outbox ON line_outbox(sent_at, target);
     CREATE TABLE IF NOT EXISTS line_targets (id TEXT PRIMARY KEY, type TEXT, name TEXT, added_at BIGINT);
     ALTER TABLE stock_items ADD COLUMN IF NOT EXISTS no_alert BOOLEAN NOT NULL DEFAULT FALSE;
@@ -5814,6 +5815,36 @@ async function linePush(token, to, texts) {
     if (!r.ok) { const x = await r.text().catch(() => ""); throw new Error("LINE " + r.status + " " + x.slice(0, 200)); }
   }
 }
+// v4.0.4 ส่งรูป (เช่น ฟอร์มกระดาษ) เข้ากลุ่ม LINE ของสาขา — LINE ต้องการ URL https ของรูป จึงเก็บไว้ชั่วคราว 14 วัน
+route("GET", "/api/public/line-media/:id", async (ctx, req, res) => {
+  const r = (await pool.query("SELECT data FROM line_media WHERE id=$1", [String(ctx.params.id).replace(/\.jpg$/, "")])).rows[0];
+  if (!r) throw new HttpError(404, "ไม่พบรูป"); sendDataUrl(res, r.data); return undefined;
+});
+route("GET", B + "/line/available", async ctx => {
+  await needBranch(ctx); const c = await lineCfg(); const bc = c.branches[ctx.branch.id];
+  return { ok: !!(c.token && bc && bc.target) };
+});
+route("POST", B + "/line/images", async (ctx, req) => {
+  await needBranch(ctx);
+  const c = await lineCfg(), bc = c.branches[ctx.branch.id];
+  if (!c.token || !bc || !bc.target) throw bad("สาขานี้ยังไม่ได้ตั้งค่ากลุ่ม LINE — ตั้งที่ Admin → แจ้งเตือน LINE");
+  const imgs = (Array.isArray(ctx.body.images) ? ctx.body.images : []).slice(0, 12);
+  if (!imgs.length) throw bad("ไม่มีรูปที่จะส่ง");
+  await pool.query("DELETE FROM line_media WHERE created_at < $1", [now() - 14 * 86400000]);
+  const base = String(req.headers["x-forwarded-proto"] || "https").split(",")[0] + "://" + req.headers.host;
+  const ids = [];
+  for (const d of imgs) { if (!/^data:image\/jpeg;base64,/.test(String(d)) || String(d).length > 4000000) throw bad("รูปไม่ถูกต้อง หรือใหญ่เกินไป");
+    const id = uid() + uid(); await pool.query("INSERT INTO line_media (id,branch_id,data,created_at) VALUES ($1,$2,$3,$4)", [id, ctx.branch.id, d, now()]); ids.push(id); }
+  const title = str(ctx.body.title, 300) || "เอกสาร";
+  const msgs = [{ type: "text", text: "📄 [" + ctx.branch.name + "] " + title + " (" + ids.length + " หน้า) · ส่งโดย " + ctx.session.actor }]
+    .concat(ids.map(id => ({ type: "image", originalContentUrl: base + "/api/public/line-media/" + id + ".jpg", previewImageUrl: base + "/api/public/line-media/" + id + ".jpg" })));
+  for (let i = 0; i < msgs.length; i += 5) {
+    const r = await fetch(LINE_API + "/v2/bot/message/push", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + c.token }, body: JSON.stringify({ to: bc.target, messages: msgs.slice(i, i + 5) }) });
+    if (!r.ok) { const x = await r.text().catch(() => ""); throw bad("ส่ง LINE ไม่สำเร็จ (" + r.status + ") " + x.slice(0, 150)); }
+  }
+  await logActivity(ctx, "line_send", "ส่ง " + title + " เข้า LINE กลุ่ม (" + ids.length + " หน้า)", ctx.branch.id);
+  return { ok: true, pages: ids.length };
+});
 let lineFlushing = false;
 async function lineFlush(force) {
   if (lineFlushing) return; lineFlushing = true;
