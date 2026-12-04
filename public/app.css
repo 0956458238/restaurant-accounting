@@ -1009,3 +1009,9 @@ input[data-dv], select[data-dv] { background: #eef1f5 !important; color: #5b6578
 .pfo-thumbs { display: flex; gap: 10px; overflow-x: auto; padding: 4px 2px 8px; } .pfo-thumbs img { height: 190px; border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 2px 8px rgba(0,0,0,.08); flex: none; background: #fff; }
 .pfo-acts { display: grid; gap: 8px; } .pfo-acts .big { height: auto; min-height: 54px; flex-direction: column; align-items: center; justify-content: center; padding: 8px 12px; font-size: 15px; text-decoration: none; }
 .pfo-acts .big small { font-size: 12px; opacity: .8; font-weight: 400; display: block; }
+/* v4.0.5 สรุปผลตรวจนับ */
+.cr-row{cursor:pointer}.cr-row:hover td{background:var(--surface-2)}
+.cr-flags{margin-top:4px;display:flex;flex-wrap:wrap;gap:4px}
+.cr-ev>td{background:var(--surface-2);padding:6px 10px 10px!important}
+.cr-sub{font-size:12.5px;background:var(--surface);border-radius:8px}
+.cr-sub th{font-size:11.5px}

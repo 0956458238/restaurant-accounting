@@ -359,7 +359,7 @@ function shell({ kind, nav, active, title, crumb, headRight }) {
   const head = isBranch
     ? `<div class="sb-branch">${bdotH(b, `background:${esc(b.color || "#1f6feb")}`)}<div class="grow"><div class="t">${esc(b.name)}</div><div class="s">ระบบบัญชีสาขา</div></div></div><div class="sb-company">${esc(company.name || "")}</div>`
     : `<div class="sb-branch"><div class="branch-dot" style="background:#18212f">${icon("shield")}</div><div class="grow"><div class="t">ผู้ดูแลระบบ</div><div class="s">${esc(S.admin ? S.admin.username : "")}</div></div></div><div class="sb-company">${esc(company.name || "")}</div>`;
-  const navHtml = nav.map(n => n.sec ? `<div class="sb-sec">${n.sec}</div>` : `<a class="nav-item ${n.key === active ? "on" : ""}" href="${n.href}">${icon(n.icon)}<span>${n.label}</span>${n.badge ? `<span class="badge">${n.badge}</span>` : ""}</a>`).join("");
+  const navHtml = nav.map(n => n.sec ? `<div class="sb-sec">${n.sec}</div>` : `<a class="nav-item ${n.key === active ? "on" : ""}" href="${n.href}">${icon(n.icon)}<span>${n.label}</span>${n.badge ? `<span class="chip">${n.badge}</span>` : ""}</a>`).join("");
   const flag = isBranch && S.adminToken && S.adminBranch === S.bid ? `<div class="admin-flag">${icon("shield", "")}<span>คุณกำลังเปิดบัญชีสาขานี้ในฐานะผู้ดูแลระบบ</span><a href="#/admin/overview" data-backadmin>กลับหน้าผู้ดูแล →</a></div>` : "";
   app.innerHTML = `<div class="shell ${S.navOpen ? "nav-open" : ""}"><div class="scrim" data-scrim></div>
     <aside class="sidebar"><div class="sb-head">${head}</div><nav class="sb-nav">${navHtml}</nav>
@@ -2116,13 +2116,14 @@ const MSTATUS = { pending: ["รออนุมัติ", "warn"], approved: ["
 BRANCH_PAGES.stock = { title: () => "สต็อกสินค้า", state: { tab: "quick", q: "", cat: "", low: false, kind: "", mstatus: "", qcat: "", qq: "", cart: {} }, async render(c) {
   const st = this.state, self = this;
   const ed = canEdit("stock"), boss = approver("stock");
-  if (!boss && (st.tab === "items" || st.tab === "moves")) st.tab = "quick";
+  if (!boss && (st.tab === "items" || st.tab === "moves" || st.tab === "cnt")) st.tab = "quick";
   c.innerHTML = `<div class="page-head stock-head"><div class="grow"><h2>สต็อกสินค้า / วัตถุดิบ</h2><div class="muted small hide-m">ต้นทุนคิดแบบ FIFO (เข้าก่อน-ออกก่อน) · ซื้อผ่านเอกสารรายจ่ายที่ “ผูกสต็อก” จะรับเข้าสต็อกให้อัตโนมัติ</div></div><button class="btn sm" data-paperform>${icon("print")} ฟอร์มกระดาษ</button></div>
-    <div class="tabs"><button data-tab="quick" class="${st.tab === "quick" ? "on" : ""}">${ed ? (boss ? "เบิก / รับเข้า" : "เบิกของ") : "สินค้า"}</button><button data-tab="shop" class="${st.tab === "shop" ? "on" : ""}">${icon("check", "").replace("<svg", '<svg style="width:14px;height:14px;vertical-align:-2px"')} รายการที่จะซื้อ</button><button data-tab="usage" class="${st.tab === "usage" ? "on" : ""}">สรุปเบิกรายวัน</button>${boss ? `<button data-tab="items" class="${st.tab === "items" ? "on" : ""}">ตารางคงเหลือ</button><button data-tab="moves" class="${st.tab === "moves" ? "on" : ""}">ประวัติความเคลื่อนไหว</button>` : ""}</div><div data-body></div>`;
+    <div class="tabs"><button data-tab="quick" class="${st.tab === "quick" ? "on" : ""}">${ed ? (boss ? "เบิก / รับเข้า" : "เบิกของ") : "สินค้า"}</button><button data-tab="shop" class="${st.tab === "shop" ? "on" : ""}">${icon("check", "").replace("<svg", '<svg style="width:14px;height:14px;vertical-align:-2px"')} รายการที่จะซื้อ</button><button data-tab="usage" class="${st.tab === "usage" ? "on" : ""}">สรุปเบิกรายวัน</button>${boss ? `<button data-tab="items" class="${st.tab === "items" ? "on" : ""}">ตารางคงเหลือ</button><button data-tab="moves" class="${st.tab === "moves" ? "on" : ""}">ประวัติความเคลื่อนไหว</button><button data-tab="cnt" class="${st.tab === "cnt" ? "on" : ""}">ผลตรวจนับ</button>` : ""}</div><div data-body></div>`;
   $$("[data-tab]", c).forEach(b => { b.onclick = () => { st.tab = b.dataset.tab; self.render(c); }; }); { const pfb = $("[data-paperform]", c); if (pfb) pfb.onclick = () => paperFormModal(); }
   if (st.tab === "quick") return stockQuick(c, st, self);
   if (st.tab === "shop") return stockShop(c, st, self);
   if (st.tab === "usage") return stockUsage(c, st, self);
+  if (st.tab === "cnt") return stockCountReport(c, st, self);
   const items = await loadStockItems(true);
   const body = $("[data-body]", c);
   body.insertAdjacentHTML("beforebegin", stockActions()); bindStockActions(c, () => self.render(c));
@@ -2277,6 +2278,63 @@ async function stockUsage(c, st, self) {
   $("[data-ucsv]", body).onclick = () => downloadCSV(`stock-usage-${r.from}_${r.to}.csv`, [["วัตถุดิบ", "หมวด", "หน่วย", ...days, "รวม", ...(r.showCost ? ["มูลค่า"] : [])], ...il.map(i => [i.name, i.category, i.unit, ...days.map(d => i.by[d] || 0), r4c(i.q), ...(r.showCost ? [Math.round(i.v * 100) / 100] : [])])]);
   $("[data-uprint]", body).onclick = () => { const t = $(".us-tbl", body); if (!t) return toast("ไม่มีข้อมูล", "bad");
     printHTML("สรุปเบิกวัตถุดิบ " + r.from + " ถึง " + r.to, companyHead("สรุปยอดเบิกวัตถุดิบรายวัน", `${thDate(r.from)} – ${thDate(r.to)}`) + t.outerHTML, `@page{size:A4 landscape;margin:10mm}.us-tbl{font-size:11.5px}.us-tbl td,.us-tbl th{padding:5px 6px}`); };
+}
+// v4.0.5 สรุปผลตรวจนับ: ส่วนต่างทุกสินค้าในช่วง เรียงจากขาดมากสุด + มูลค่า FIFO + % เทียบยอดใช้
+async function stockCountReport(c, st, self) {
+  const t = today(), mStart = d => d.slice(0, 8) + "01", mEnd = d => { const x = new Date(d.slice(0, 8) + "01T00:00:00Z"); x.setUTCMonth(x.getUTCMonth() + 1); x.setUTCDate(0); return x.toISOString().slice(0, 10); };
+  st.cfrom = st.cfrom || mStart(t); st.cto = st.cto || t; st.ccat = st.ccat || ""; st.cdiff = st.cdiff !== false; st.copen = st.copen || {};
+  const prevM = isoAdd2(mStart(t), -1);
+  const body = $("[data-body]", c);
+  body.innerHTML = `<div class="pr-filters"><div class="seg">${[["m", "เดือนนี้"], ["pm", "เดือนก่อน"], ["7", "7 วัน"], ["30", "30 วัน"]].map(([k, l]) => `<button data-cr="${k}">${l}</button>`).join("")}</div>
+    <input type="date" class="input sm" data-cf value="${st.cfrom}"><span class="muted">–</span><input type="date" class="input sm" data-ct value="${st.cto}">
+    <span class="grow"></span><button class="btn sm" data-ccsv>${icon("download")} CSV</button><button class="btn sm" data-cprint>${icon("print")} พิมพ์</button></div>
+    <div data-cb><div class="boot" style="height:160px"><div class="spinner"></div></div></div>`;
+  const re = () => stockCountReport(c, st, self);
+  $$("[data-cr]", body).forEach(b => { b.onclick = () => { const k = b.dataset.cr;
+    if (k === "m") { st.cfrom = mStart(t); st.cto = t; } else if (k === "pm") { st.cfrom = mStart(prevM); st.cto = mEnd(prevM); } else { st.cto = t; st.cfrom = isoAdd2(t, -(+k - 1)); } re(); }; });
+  $("[data-cf]", body).onchange = e => { st.cfrom = e.target.value; re(); }; $("[data-ct]", body).onchange = e => { st.cto = e.target.value; re(); };
+  let r, items; try { [r, items] = await Promise.all([bapi("GET", `/stock/count-report?from=${st.cfrom}&to=${st.cto}`), loadStockItems(true)]); } catch (e) { $("[data-cb]", body).innerHTML = `<div class="err-box">${esc(e.message)}</div>`; return; }
+  const IT = {}; (items || []).forEach(i => { IT[i.id] = i; });
+  const itOf = x => IT[x.itemId] || { unit: x.unit, units: [], unitPrefs: {} };
+  const q = (x, n) => qtyTxt(itOf(x), n);
+  const sq = (x, n) => { n = Number(n) || 0; return n > 1e-9 ? `<span class="pos">+${q(x, n)}</span>` : n < -1e-9 ? `<span class="neg">−${q(x, -n)}</span>` : `<span class="muted">ตรง</span>`; };
+  const sv = n => n > 0.005 ? `<span class="pos">+${fmt(n)}</span>` : n < -0.005 ? `<span class="neg">−${fmt(-n)}</span>` : `<span class="muted">0.00</span>`;
+  const flag = x => { const f = []; if (x.pct != null && x.pct <= -5) f.push(`<span class="chip bad">ขาด ${fmt(-x.pct)}% ของยอดใช้</span>`); if (x.shortN >= 2) f.push(`<span class="chip warn">ขาดซ้ำ ${x.shortN} ครั้ง</span>`); if (x.pct != null && x.pct >= 5) f.push(`<span class="chip">เกิน ${fmt(x.pct)}%</span>`); return f.join(" "); };
+  const cats = [...new Set(r.rows.map(x => x.category).filter(Boolean))].sort();
+  const T = r.totals;
+  const draw = () => {
+    const rows = r.rows.filter(x => (!st.ccat || x.category === st.ccat) && (!st.cdiff || Math.abs(x.netQ) > 1e-9 || x.shortQ > 0 || x.overQ > 0));
+    const cb = $("[data-cb]", body);
+    cb.innerHTML = !r.rows.length ? `<div class="card card-b">${emptyBox("ยังไม่มีการตรวจนับในช่วงนี้ — บันทึกตรวจนับได้ที่แท็บ “เบิก / รับเข้า” → ตรวจนับ", "stock")}</div>` : `
+    <div class="kpis pr-kpis">
+      <div class="card kpi"><div class="lbl">ตรวจนับ</div><div class="val">${T.counts} ครั้ง</div><div class="sub">${T.items} สินค้า · ${T.days} วัน</div></div>
+      <div class="card kpi"><div class="lbl">มูลค่าของขาด</div><div class="val neg">${fmt(T.shortV)}</div><div class="sub">${r.rows.filter(x => x.shortQ > 0).length} สินค้าที่ขาด</div></div>
+      <div class="card kpi"><div class="lbl">มูลค่าของเกิน</div><div class="val pos">${fmt(T.overV)}</div><div class="sub">${r.rows.filter(x => x.overQ > 0).length} สินค้าที่เกิน</div></div>
+      <div class="card kpi"><div class="lbl">ส่วนต่างสุทธิ</div><div class="val">${sv(T.netV)}</div><div class="sub">${T.useV > 0 ? `${fmt(Math.abs(T.netV) / T.useV * 100)}% ของมูลค่าที่เบิก (${fmt(T.useV)})` : "บาท"}</div></div></div>
+    <div class="card"><div class="toolbar"><select class="input" style="width:200px" data-ccat><option value="">ทุกหมวด</option>${cats.map(n => opt(n, n, n === st.ccat)).join("")}</select>
+      <label class="check"><input type="checkbox" data-cdiff ${st.cdiff ? "checked" : ""}> เฉพาะที่มีส่วนต่าง</label><span class="grow"></span><span class="muted small">แตะแถวเพื่อดูการนับแต่ละครั้ง</span></div>
+    <div class="tbl-wrap"><table class="tbl cr-tbl"><thead><tr><th>สินค้า</th><th class="num">นับ</th><th class="num">ขาดรวม</th><th class="num">เกินรวม</th><th class="num">สุทธิ</th><th class="num">มูลค่าสุทธิ</th><th class="num">ยอดใช้ในช่วง</th><th class="num">% ของยอดใช้</th><th>นับล่าสุด</th></tr></thead><tbody>
+    ${rows.map(x => `<tr class="cr-row" data-cri="${x.itemId}"><td><b>${esc(x.name)}</b><div class="muted small">${esc(x.category || "-")}</div>${flag(x) ? `<div class="cr-flags">${flag(x)}</div>` : ""}</td>
+      <td class="num">${x.counts}</td><td class="num">${x.shortQ ? `<span class="neg">${q(x, x.shortQ)}</span>` : "-"}</td><td class="num">${x.overQ ? `<span class="pos">${q(x, x.overQ)}</span>` : "-"}</td>
+      <td class="num">${sq(x, x.netQ)}</td><td class="num"><b>${sv(x.netV)}</b></td><td class="num">${x.useQ ? q(x, x.useQ) : `<span class="muted">-</span>`}</td>
+      <td class="num">${x.pct == null ? `<span class="muted">-</span>` : x.pct < 0 ? `<span class="neg">${fmt(x.pct)}%</span>` : x.pct > 0 ? `<span class="pos">+${fmt(x.pct)}%</span>` : "0%"}</td>
+      <td class="small">${thDate(x.lastDate, true)}<div class="muted">นับได้ ${q(x, x.lastCounted)}</div></td></tr>
+      ${st.copen[x.itemId] ? `<tr class="cr-ev"><td colspan="9"><table class="tbl cr-sub"><thead><tr><th>วันที่</th><th class="num">ยอดในระบบ</th><th class="num">นับได้</th><th class="num">ส่วนต่าง</th><th class="num">ต้นทุน/หน่วย</th><th class="num">มูลค่า</th><th>ผู้นับ</th><th>หมายเหตุ</th></tr></thead><tbody>
+        ${x.events.map(e => `<tr><td>${thDate(e.date, true)}</td><td class="num">${q(x, e.system)}</td><td class="num"><b>${q(x, e.counted)}</b></td><td class="num">${sq(x, e.diff)}</td><td class="num">${fmt(e.unitCost)}</td><td class="num">${sv(e.value)}</td><td>${esc(e.by)}</td><td class="muted">${esc(e.note || "")}</td></tr>`).join("")}</tbody></table></td></tr>` : ""}`).join("") || `<tr><td colspan="9" class="muted" style="text-align:center;padding:18px">ไม่มีสินค้าที่มีส่วนต่างในช่วงนี้ 👍</td></tr>`}</tbody>
+    <tfoot><tr><td>รวม ${rows.length} สินค้า</td><td class="num">${rows.reduce((a, x) => a + x.counts, 0)}</td><td></td><td></td><td></td><td class="num"><b>${sv(rows.reduce((a, x) => a + x.netV, 0))}</b></td><td></td><td></td><td></td></tr></tfoot></table></div></div>
+    <div class="muted small" style="margin-top:6px;line-height:1.6">ส่วนต่าง = ยอดที่นับได้ − ยอดในระบบตอนนับ (− ขาด / + เกิน) · มูลค่าคิดแบบ FIFO · ยอดใช้ = เบิกใช้ + ของเสียในช่วงเดียวกัน (ไม่รวมโอนสาขา)<br>
+      ควรตรวจสอบ: <span class="chip bad">ขาด ≥ 5% ของยอดใช้</span> หรือ <span class="chip warn">ขาดซ้ำหลายครั้ง</span> — ดูที่มาได้ที่ “ประวัติความเคลื่อนไหว” เลือกสินค้านั้น</div>`;
+    const cc = $("[data-ccat]", cb); if (cc) cc.onchange = e => { st.ccat = e.target.value; draw(); };
+    const cd = $("[data-cdiff]", cb); if (cd) cd.onchange = e => { st.cdiff = e.target.checked; draw(); };
+    $$("[data-cri]", cb).forEach(tr => { tr.onclick = () => { const k = tr.dataset.cri; st.copen[k] = !st.copen[k]; draw(); }; });
+    S._crRows = rows;
+  };
+  draw();
+  $("[data-ccsv]", body).onclick = () => { const rows = S._crRows || r.rows; downloadCSV(`stock-count-${r.from}_${r.to}.csv`, [["สินค้า", "หมวด", "หน่วย", "จำนวนครั้งที่นับ", "ขาดรวม", "เกินรวม", "สุทธิ", "มูลค่าขาด", "มูลค่าเกิน", "มูลค่าสุทธิ", "ยอดใช้ในช่วง", "% ของยอดใช้", "นับล่าสุด", "นับได้ล่าสุด"],
+    ...rows.map(x => [x.name, x.category, x.unit, x.counts, x.shortQ, x.overQ, x.netQ, x.shortV, x.overV, x.netV, x.useQ, x.pct == null ? "" : x.pct, x.lastDate, x.lastCounted])]); };
+  $("[data-cprint]", body).onclick = () => { const tb = $(".cr-tbl", body); if (!tb) return toast("ไม่มีข้อมูล", "bad");
+    printHTML("สรุปผลตรวจนับ " + r.from + " ถึง " + r.to, companyHead("สรุปผลตรวจนับสต็อก", `${thDate(r.from)} – ${thDate(r.to)} · ของขาด ${fmt(T.shortV)} · ของเกิน ${fmt(T.overV)} · สุทธิ ${fmt(T.netV)} บาท`) + tb.outerHTML,
+      `@page{size:A4 landscape;margin:10mm}.cr-tbl{font-size:11px}.cr-tbl td,.cr-tbl th{padding:4px 6px;border-bottom:1px solid #ccc}.neg{color:#b42318}.pos{color:#067647}.chip{font-size:10px;border:1px solid #999;border-radius:8px;padding:0 5px}.q-base{color:#666;font-size:10px}`); };
 }
 const isoAdd2 = (iso, d) => { const x = new Date(iso + "T00:00:00Z"); x.setUTCDate(x.getUTCDate() + d); return x.toISOString().slice(0, 10); };
 function stockItemModal(item, after) {
