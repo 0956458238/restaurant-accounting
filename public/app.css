@@ -1015,3 +1015,8 @@ input[data-dv], select[data-dv] { background: #eef1f5 !important; color: #5b6578
 .cr-ev>td{background:var(--surface-2);padding:6px 10px 10px!important}
 .cr-sub{font-size:12.5px;background:var(--surface);border-radius:8px}
 .cr-sub th{font-size:11.5px}
+/* v4.0.6 ส่งออก PDF / LINE */
+.pfo-thumbs { max-width: 100%; min-width: 0; } .modal-b:has(.pfo-acts), .modal-body:has(.pfo-acts) { min-width: 0; overflow-x: hidden; }
+.pfo-acts { grid-template-columns: minmax(0, 1fr); } .pfo-acts .big { min-width: 0; white-space: normal; text-align: center; }
+.pfo-acts .big[disabled] { opacity: .5; }
+.modal-bg:has(.pfo-thumbs) { max-width: 100vw; } .modal:has(.pfo-thumbs) { max-width: 100%; min-width: 0; } .modal:has(.pfo-thumbs) .modal-b { min-width: 0; }

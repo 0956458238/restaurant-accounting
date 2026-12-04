@@ -174,13 +174,13 @@ th{background:#f4f6fa;font-weight:600;font-size:11.5px;color:#4a5567}.num{text-a
 tfoot td{font-weight:600;background:#f8fafc}.sig{display:flex;justify-content:space-around;gap:16px;margin-top:46px;text-align:center}.sig div{flex:1;max-width:40%;border-top:1px solid #4a5567;padding-top:6px}`;
 // พิมพ์ / บันทึก PDF — เปิดหน้าตัวอย่างก่อน แล้วกดปุ่มพิมพ์ (ใช้ได้ทั้งมือถือ iPhone/iPad/Android และคอม)
 // เนื้อหาอยู่ใน Shadow DOM เพื่อไม่ให้สไตล์ของเอกสารไปปนกับหน้าแอป
-function printHTML(title, html, extraCss) {
+function printHTML(title, html, extraCss, noShare) {
   const old = $("#print-ov"); if (old) old.remove();
   let css = PRINT_CSS + (extraCss || "");
   const pages = css.match(/@page[^{]*\{[^}]*\}/g) || []; css = css.replace(/@page[^{]*\{[^}]*\}/g, "");
   css = css.replace(/(^|[{},\s])(html|body)(?=\s*[{,.:#\[\s])/g, "$1.pdoc");
   const ov = document.createElement("div"); ov.id = "print-ov";
-  ov.innerHTML = `<div class="pv-bar"><b class="grow">${esc(title)}</b><button class="btn primary" data-pvp>${icon("print")} พิมพ์ / บันทึก PDF</button><button class="btn" data-pvc>${icon("x")} ปิด</button></div><div class="pv-hint">มือถือ: กด “พิมพ์ / บันทึก PDF” → เลือกเครื่องพิมพ์ หรือกดปุ่มแชร์ (⬆︎) → บันทึกเป็น PDF / ส่งต่อทาง LINE ได้</div><div class="pv-wrap"><div class="pv-paper"></div></div><style data-pvpage>${pages.join("")}</style>`;
+  ov.innerHTML = `<div class="pv-bar"><b class="grow">${esc(title)}</b>${noShare ? "" : `<button class="btn primary" data-pvs>📤 PDF / ส่ง LINE</button>`}<button class="btn ${noShare ? "primary" : ""}" data-pvp>${icon("print")} พิมพ์</button><button class="btn" data-pvc>${icon("x")} ปิด</button></div><div class="pv-hint">${noShare ? "กด “พิมพ์” → เลือกเครื่องพิมพ์ หรือบันทึกเป็น PDF" : "มือถือ: กด “📤 PDF / ส่ง LINE” → ดาวน์โหลด / แชร์ไฟล์ PDF หรือส่งเข้ากลุ่ม LINE · คอมพิวเตอร์: กด “พิมพ์”"}</div><div class="pv-wrap"><div class="pv-paper"></div></div><style data-pvpage>${pages.join("")}</style>`;
   document.body.appendChild(ov); document.body.classList.add("printing");
   const root = $(".pv-paper", ov).attachShadow({ mode: "open" });
   root.innerHTML = `<style>:host{display:block}${css}</style><div class="pdoc">${html}</div>`;
@@ -188,6 +188,7 @@ function printHTML(title, html, extraCss) {
   const close = () => { ov.remove(); document.body.classList.remove("printing"); document.title = prevTitle; window.removeEventListener("keydown", onKey); };
   const onKey = e => { if (e.key === "Escape") close(); }; window.addEventListener("keydown", onKey);
   $("[data-pvc]", ov).onclick = close;
+  { const pvs = $("[data-pvs]", ov); if (pvs) pvs.onclick = () => { close(); reportOut(title, html, extraCss); }; }
   $("[data-pvp]", ov).onclick = () => { document.title = title; window.print(); setTimeout(() => { document.title = prevTitle; }, 1500); };
   // ย่อให้พอดีจอมือถือ (เฉพาะตอนดูบนจอ ไม่กระทบตอนพิมพ์)
   const fit = () => { const p = $(".pv-paper", ov); if (!p) return; const w = ov.clientWidth - 24; p.style.zoom = w < 794 ? Math.max(0.35, w / 794) : ""; };
@@ -1816,14 +1817,15 @@ function paperFormPages(kind, month, its, cats, blank, split) {
   return pages;
 }
 // ประกอบ PDF จากรูป JPEG (A4 แนวนอน) — ไม่ต้องใช้ไลบรารี
+const r2c = n => Math.round(n * 100) / 100;
 function jpegsToPdf(jpegs) { // jpegs: [{bytes: Uint8Array, w, h}]
   const enc = new TextEncoder(), parts = [], offs = []; let len = 0;
   const add = x => { const b = typeof x === "string" ? enc.encode(x) : x; parts.push(b); len += b.length; };
   const obj = (n, body, stream) => { offs[n] = len; add(n + " 0 obj\n" + body + (stream ? "\nstream\n" : "\nendobj\n")); if (stream) { add(stream); add("\nendstream\nendobj\n"); } };
-  const PW = 842, PH = 595, n = jpegs.length; add("%PDF-1.4\n%\xFF\xFF\n");
+  const n = jpegs.length; add("%PDF-1.4\n%\xFF\xFF\n");
   obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
   obj(2, `<< /Type /Pages /Kids [${jpegs.map((_, k) => (3 + k * 3) + " 0 R").join(" ")}] /Count ${n} >>`);
-  jpegs.forEach((j, k) => { const p = 3 + k * 3, im = p + 1, ct = p + 2, cs = `q ${PW} 0 0 ${PH} 0 0 cm /Im0 Do Q`;
+  jpegs.forEach((j, k) => { const PW = r2c(j.pw || 842), PH = r2c(j.ph || 595), p = 3 + k * 3, im = p + 1, ct = p + 2, cs = `q ${PW} 0 0 ${PH} 0 0 cm /Im0 Do Q`;
     obj(p, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PW} ${PH}] /Resources << /XObject << /Im0 ${im} 0 R >> >> /Contents ${ct} 0 R >>`);
     obj(im, `<< /Type /XObject /Subtype /Image /Width ${j.w} /Height ${j.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${j.bytes.length} >>`, j.bytes);
     obj(ct, `<< /Length ${cs.length} >>`, enc.encode(cs)); });
@@ -1833,27 +1835,167 @@ function jpegsToPdf(jpegs) { // jpegs: [{bytes: Uint8Array, w, h}]
 }
 const cvJpeg = cv => new Promise(r => cv.toBlob(b => r(b), "image/jpeg", 0.86));
 async function paperOutModal(title, mkPages, mkHtml) {
-  const m = openModal({ title: "📄 " + esc(title), body: `<div data-pv style="text-align:center;padding:30px"><div class="spinner"></div><div class="small muted" style="margin-top:8px">กำลังสร้างไฟล์…</div></div>`, foot: `<button class="btn" data-close>ปิด</button>` });
+  const m = outLoading(title);
   try { await document.fonts.load(`500 18px ${PF_FONT}`); await document.fonts.load(`700 18px ${PF_FONT}`); } catch (e) {}
   await new Promise(r => setTimeout(r, 30));
-  const cvs = mkPages(), blobs = await Promise.all(cvs.map(cvJpeg));
-  const pdf = jpegsToPdf(await Promise.all(blobs.map(async (b, k) => ({ bytes: new Uint8Array(await b.arrayBuffer()), w: cvs[k].width, h: cvs[k].height }))));
+  await fileOutModal(m, title, mkPages(), { label: "A4 แนวนอน", web: () => printHTML(title, mkHtml(), PAPER_CSS, true) });
+}
+const outLoading = title => openModal({ title: "📄 " + esc(title), body: `<div data-pv style="text-align:center;padding:30px"><div class="spinner"></div><div class="small muted" style="margin-top:8px" data-pvmsg>กำลังสร้างไฟล์…</div></div>`, foot: `<button class="btn" data-close>ปิด</button>` });
+// v4.0.6 หน้าส่งออกไฟล์ (ใช้ร่วมกันทุกรายงาน): แชร์ PDF · ดาวน์โหลด PDF · ส่งรูปเข้ากลุ่ม LINE · พิมพ์จากเว็บ
+async function fileOutModal(m, title, cvs, opt) {
+  opt = opt || {};
+  const blobs = await Promise.all(cvs.map(cvJpeg));
+  const mm2pt = 72 / 25.4;
+  const pdf = jpegsToPdf(await Promise.all(blobs.map(async (b, k) => ({ bytes: new Uint8Array(await b.arrayBuffer()), w: cvs[k].width, h: cvs[k].height, pw: cvs[k]._mmW ? cvs[k]._mmW * mm2pt : 842, ph: cvs[k]._mmH ? cvs[k]._mmH * mm2pt : 595 }))));
   const fname = title.replace(/[\\/:*?"<>|]/g, "-") + ".pdf", file = new File([pdf], fname, { type: "application/pdf" }), url = URL.createObjectURL(pdf);
   const canShare = !!(navigator.canShare && navigator.canShare({ files: [file] }));
-  let lineOk = false; try { lineOk = (await bapi("GET", "/line/available")).ok; } catch (e) {}
-  $("[data-pv]", m.el).outerHTML = `<div class="pfo-thumbs">${cvs.map((cv, k) => `<img src="${cv.toDataURL("image/jpeg", 0.6)}" alt="หน้า ${k + 1}">`).join("")}</div>
-    <div class="small muted" style="text-align:center;margin:6px 0 12px">${cvs.length} หน้า · A4 แนวนอน · ${(pdf.size / 1024).toFixed(0)} KB</div>
-    <div class="pfo-acts">${canShare ? `<button class="btn primary big" data-share>📤 แชร์ไฟล์ PDF<small>ส่ง LINE · พิมพ์ · บันทึกลงเครื่อง</small></button>` : ""}
-      <a class="btn ${canShare ? "" : "primary"} big" href="${url}" download="${esc(fname)}" data-dl>⬇️ ดาวน์โหลด PDF<small>เปิดไฟล์แล้วกดแชร์ → พิมพ์ได้</small></a>
-      ${lineOk ? `<button class="btn big" data-line>💬 ส่งเข้ากลุ่ม LINE สาขา<small>ส่งเป็นรูป ${cvs.length} หน้า</small></button>` : ""}
-      <button class="btn big" data-web>🖨 พิมพ์จากหน้าเว็บ<small>สำหรับคอมพิวเตอร์</small></button></div>`;
+  let lineOk = false; try { lineOk = S.bid && (await bapi("GET", "/line/available")).ok; } catch (e) {}
+  const LMAX = 12, pv = $("[data-pv]", m.el); if (!pv) { URL.revokeObjectURL(url); return; }
+  pv.outerHTML = `<div class="pfo-thumbs">${cvs.map((cv, k) => `<img src="${cv.toDataURL("image/jpeg", 0.6)}" alt="หน้า ${k + 1}">`).join("")}</div>
+    <div class="small muted" style="text-align:center;margin:6px 0 12px">${cvs.length} หน้า${opt.label ? " · " + esc(opt.label) : ""} · ${(pdf.size / 1024).toFixed(0)} KB</div>
+    <div class="pfo-acts">${canShare ? `<button class="btn primary big" data-share>📤 แชร์ไฟล์ PDF<small>ส่งเข้า LINE · พิมพ์ · บันทึกลงเครื่อง</small></button>` : ""}
+      <a class="btn ${canShare ? "" : "primary"} big" href="${url}" download="${esc(fname)}" data-dl>⬇️ ดาวน์โหลด PDF<small>เปิดไฟล์แล้วกดแชร์ → พิมพ์ / ส่ง LINE ได้</small></a>
+      ${canShare ? `<button class="btn big" data-shimg>🖼 แชร์เป็นรูปภาพ<small>เหมาะกับส่งแชท LINE ให้เปิดดูง่าย</small></button>` : ""}
+      ${lineOk ? `<button class="btn big" data-line ${cvs.length > LMAX ? "disabled" : ""}>💬 ส่งเข้ากลุ่ม LINE สาขา<small>${cvs.length > LMAX ? `ยาวเกิน ${LMAX} หน้า — ใช้แชร์ PDF แทน` : `ส่งเป็นรูป ${cvs.length} หน้า`}</small></button>` : ""}
+      ${opt.web ? `<button class="btn big" data-web>🖨 พิมพ์จากหน้าเว็บ<small>สำหรับคอมพิวเตอร์</small></button>` : ""}</div>`;
   const sh = $("[data-share]", m.el); if (sh) sh.onclick = async () => { try { await navigator.share({ files: [file], title }); } catch (e) { if (e && e.name !== "AbortError") toast("แชร์ไม่สำเร็จ — ลองกดดาวน์โหลด", "bad"); } };
+  const si = $("[data-shimg]", m.el); if (si) si.onclick = async () => { const fs = blobs.map((b, k) => new File([b], title.replace(/[\\/:*?"<>|]/g, "-") + (blobs.length > 1 ? `-${k + 1}` : "") + ".jpg", { type: "image/jpeg" }));
+    try { if (navigator.canShare && !navigator.canShare({ files: fs })) throw new Error("x"); await navigator.share({ files: fs, title }); } catch (e) { if (e && e.name !== "AbortError") toast("แชร์รูปไม่สำเร็จ — ลองแชร์เป็น PDF", "bad"); } };
   const ln = $("[data-line]", m.el); if (ln) ln.onclick = () => withBtn(ln, async () => { const imgs = await Promise.all(blobs.map(b => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(b); })));
       for (let k = 0; k < imgs.length; k += 4) await bapi("POST", "/line/images", { title: title + (imgs.length > 4 ? ` (${Math.floor(k / 4) + 1})` : ""), images: imgs.slice(k, k + 4) });
       toast("ส่งเข้ากลุ่ม LINE แล้ว"); }).catch(() => {});
-  $("[data-web]", m.el).onclick = () => { m.close(); printHTML(title, mkHtml(), PAPER_CSS); };
+  const wb = $("[data-web]", m.el); if (wb) wb.onclick = () => { m.close(); opt.web(); };
   const prevClose = m.close; m.close = () => { URL.revokeObjectURL(url); prevClose(); };
 }
+/* v4.0.6 แปลงรายงาน HTML (ตัวเดียวกับที่พิมพ์) → รูปหน้า A4 บน canvas ด้วย SVG foreignObject
+   ตัดหน้าตามแถวตาราง/บล็อก · ทำหัวตารางซ้ำทุกหน้า · ใส่เลขหน้า · ฝังฟอนต์/รูปให้ครบ */
+let _fontCssP = null;
+function embedFontCss() {
+  if (_fontCssP) return _fontCssP;
+  const link = [...document.querySelectorAll("link[rel=stylesheet]")].find(l => /fonts\.googleapis/.test(l.href));
+  if (!link) return (_fontCssP = Promise.resolve(""));
+  const toB64 = b => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.onerror = () => r(""); fr.readAsDataURL(b); });
+  const job = (async () => { const css = await (await fetch(link.href)).text(); const out = [];
+    for (const blk of css.match(/@font-face\s*\{[^}]*\}/g) || []) {
+      const ur = (blk.match(/unicode-range:\s*([^;]+)/) || [])[1] || "";
+      if (ur && !/U\+0E01|U\+0-FF|U\+0000-00FF/i.test(ur)) continue; // เอาเฉพาะชุดไทย + อังกฤษพื้นฐาน
+      const u = (blk.match(/url\(([^)]+)\)/) || [])[1]; if (!u) continue;
+      const d = await toB64(await (await fetch(u.replace(/["']/g, ""))).blob()); if (d) out.push(blk.replace(/url\([^)]+\)/, `url(${d})`)); }
+    return out.join("\n"); })().catch(() => "");
+  _fontCssP = Promise.race([job, new Promise(r => setTimeout(() => r(""), 6000))]).then(x => { if (!x) _fontCssP = null; return x; });
+  return _fontCssP;
+}
+function rootVarsCss() {
+  try { for (const sh of document.styleSheets) { let rules; try { rules = sh.cssRules; } catch (e) { continue; } for (const r of rules) if (r.selectorText === ":root") return r.cssText.replace(/^:root/, ".pxroot"); } } catch (e) {}
+  return "";
+}
+function pageSpec(css) {
+  const pg = (css.match(/@page[^{]*\{[^}]*\}/g) || []).pop() || "", size = ((pg.match(/size\s*:\s*([^;}]+)/) || [])[1] || "A4").trim().toLowerCase();
+  const mg = (pg.match(/margin\s*:\s*([\d.]+)\s*mm/) || [])[1]; let w = 210, h = 297, auto = false;
+  const mmv = size.match(/([\d.]+)mm\s+(auto|[\d.]+mm)/);
+  if (mmv) { w = +mmv[1]; if (mmv[2] === "auto") auto = true; else h = parseFloat(mmv[2]); }
+  else if (/landscape/.test(size)) { w = 297; h = 210; }
+  return { w, h, auto, margin: mg != null ? +mg : 12, landscape: w > h };
+}
+async function htmlToPages(html, extraCss, onMsg) {
+  let css = PRINT_CSS + (extraCss || ""); const spec = pageSpec(css);
+  css = css.replace(/@page[^{]*\{[^}]*\}/g, "").replace(/(^|[{},\s])(html|body)(?=\s*[{,.:#\[\s])/g, "$1.pdoc");
+  const PX = 96 / 25.4, cw = Math.round((spec.w - spec.margin * 2) * PX), chFull = Math.round((spec.h - spec.margin * 2) * PX);
+  onMsg && onMsg("กำลังเตรียมฟอนต์…"); const fontCss = await embedFontCss();
+  const host = document.createElement("div"); host.style.cssText = `all:initial;display:block;position:fixed;left:-20000px;top:0;width:${cw}px;visibility:hidden;pointer-events:none`;
+  document.body.appendChild(host);
+  try {
+    const wrap = document.createElement("div"); wrap.className = "pxroot";
+    wrap.innerHTML = `<style>${fontCss}\n${rootVarsCss()}\n.pxroot{background:#fff;width:${cw}px}.pdoc{margin:0;width:${cw}px;overflow:hidden}\n${css}</style><div class="pdoc">${html}</div>`;
+    $$("button, .no-print, script", wrap).forEach(x => x.remove());
+    host.attachShadow({ mode: "open" }).appendChild(wrap); // แยก CSS ของรายงานไม่ให้กระทบหน้าแอป
+    // รูป (โลโก้ ฯลฯ) → data URL เพื่อให้แสดงใน SVG
+    await Promise.all($$("img", wrap).map(async im => { const src = im.getAttribute("src") || ""; if (!src || src.startsWith("data:")) return;
+      try { const b = await (await fetch(src)).blob(); im.src = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(b); }); } catch (e) { im.remove(); } }));
+    await Promise.all($$("img", wrap).map(im => im.complete ? 0 : new Promise(r => { im.onload = im.onerror = r; })));
+    try { await document.fonts.ready; } catch (e) {}
+    const doc = $(".pdoc", wrap), top0 = doc.getBoundingClientRect().top, total = Math.ceil(doc.scrollHeight);
+    const rel = el => { const r = el.getBoundingClientRect(); return { t: r.top - top0, b: r.bottom - top0 }; };
+    const cand = new Set([total]), forced = [];
+    $$("tr", doc).forEach(tr => { const r = rel(tr); cand.add(Math.round(r.t)); cand.add(Math.round(r.b)); });
+    const walk = (el, d) => { for (const ch of el.children) { if (ch.tagName === "STYLE") continue; const cs = getComputedStyle(ch), r = rel(ch);
+        if (/always|page/.test(cs.breakAfter + cs.pageBreakAfter)) forced.push(Math.round(r.b)); if (/always|page/.test(cs.breakBefore + cs.pageBreakBefore) && r.t > 1) forced.push(Math.round(r.t));
+        cand.add(Math.round(r.t)); cand.add(Math.round(r.b)); if (ch.tagName !== "TABLE" && d < 4 && !/avoid/.test(cs.breakInside + cs.pageBreakInside)) walk(ch, d + 1); } };
+    walk(doc, 0);
+    // ช่วงที่ห้ามตัด: กล่องที่ตั้ง break-inside: avoid (เช่น สลิปเงินเดือน)
+    const avoid = $$("*", doc).filter(el => /avoid/.test(getComputedStyle(el).breakInside + getComputedStyle(el).pageBreakInside) && el.tagName !== "TR").map(rel).filter(r => r.b - r.t < chFull);
+    const tables = $$("table", doc).map(t => { const th = t.tHead, r = rel(t); return { t: r.t, b: r.b, head: th ? rel(th) : null }; });
+    const cs = [...cand].filter(y => y > 0 && y <= total && !avoid.some(a => y > a.t + 1 && y < a.b - 1)).sort((a, b) => a - b);
+    const pages = []; let y = 0, hdr = null, guard = 0;
+    if (spec.auto) pages.push({ y: 0, h: total, hdr: null });
+    else while (y < total - 2 && guard++ < 400) {
+      const avail = chFull - (hdr ? hdr.b - hdr.t : 0), lim = y + avail;
+      const f = forced.filter(v => v > y + 2 && v <= lim).sort((a, b) => a - b)[0];
+      let cut = f != null ? f : total <= lim ? total : (cs.filter(v => v > y + 20 && v <= lim).pop() || lim);
+      pages.push({ y, h: cut - y, hdr });
+      const tb = tables.find(t => t.head && cut > t.head.b + 1 && cut < t.b - 2); hdr = tb ? tb.head : null; y = cut;
+    }
+    // วาด
+    const xml = new XMLSerializer().serializeToString(wrap);
+    const svgUrl = (vy, vh) => "data:image/svg+xml;charset=utf-8," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${cw}" height="${vh}" viewBox="0 ${vy} ${cw} ${vh}"><foreignObject x="0" y="0" width="${cw}" height="${total + 10}">${xml}</foreignObject></svg>`);
+    const isSafari = /^((?!chrome|android|crios|fxios).)*safari/i.test(navigator.userAgent);
+    const loadImg = async u => { const im = new Image(); im.decoding = "sync"; await new Promise((r, j) => { im.onload = r; im.onerror = () => j(new Error("สร้างรูปรายงานไม่สำเร็จ")); im.src = u; }); try { await im.decode(); } catch (e) {} if (isSafari) await new Promise(r => setTimeout(r, 120)); return im; };
+    const area = spec.auto ? (spec.w * PX) * (total + spec.margin * 2 * PX) : (spec.w * PX) * (spec.h * PX), SC = Math.max(1, Math.min(2, Math.sqrt(9e6 / area)));
+    const cvs = [];
+    for (let k = 0; k < pages.length; k++) { const pg = pages[k]; onMsg && onMsg(`กำลังสร้างหน้า ${k + 1}/${pages.length}…`);
+      const W = Math.round(spec.w * PX), H = spec.auto ? Math.round(total + spec.margin * 2 * PX) : Math.round(spec.h * PX), M = spec.margin * PX;
+      const cv = document.createElement("canvas"); cv.width = Math.round(W * SC); cv.height = Math.round(H * SC); cv._mmW = spec.w; cv._mmH = H / PX;
+      const g = cv.getContext("2d"); g.scale(SC, SC); g.fillStyle = "#fff"; g.fillRect(0, 0, W, H);
+      let oy = M;
+      if (pg.hdr) { const hh = pg.hdr.b - pg.hdr.t, hi = await loadImg(svgUrl(pg.hdr.t, hh)); if (isSafari) g.drawImage(hi, M, oy, cw, hh); g.drawImage(hi, M, oy, cw, hh); oy += hh; }
+      const im = await loadImg(svgUrl(pg.y, pg.h)); if (isSafari) g.drawImage(im, M, oy, cw, pg.h); g.drawImage(im, M, oy, cw, pg.h);
+      if (pages.length > 1) { g.fillStyle = "#8a93a3"; g.font = `11px ${PF_FONT}`; g.textAlign = "right"; g.fillText(`หน้า ${k + 1} / ${pages.length}`, W - M, H - M / 2 + 4); }
+      cvs.push(cv); }
+    cvs.forEach(cv => cv.getContext("2d").getImageData(0, 0, 1, 1)); // ถ้าเบราว์เซอร์ไม่อนุญาตจะ error ตรงนี้
+    return { cvs, spec };
+  } finally { host.remove(); }
+}
+if (navigator.webdriver) window.__htmlToPages = htmlToPages; // ใช้ในชุดทดสอบเท่านั้น
+// เปิดหน้าส่งออกไฟล์ให้รายงานที่พิมพ์ได้
+async function reportOut(title, html, extraCss) {
+  const m = outLoading(title), msg = t => { const x = $("[data-pvmsg]", m.el); if (x) x.textContent = t; };
+  try { const { cvs, spec } = await htmlToPages(html, extraCss, msg);
+    await fileOutModal(m, title, cvs, { label: spec.auto ? "ใบเสร็จ" : "A4 " + (spec.landscape ? "แนวนอน" : "แนวตั้ง"), web: () => printHTML(title, html, extraCss, true) });
+  } catch (e) { const pv = $("[data-pv]", m.el); if (pv) pv.innerHTML = `<div class="err-box">สร้างไฟล์ไม่สำเร็จ: ${esc(e.message || String(e))}<br>ลองใช้ “พิมพ์ / บันทึก PDF” แทน</div>`; }
+}
+/* v4.0.6 หน้ารายงานที่มีแต่ CSV → เพิ่มปุ่ม "PDF / LINE" อัตโนมัติ: ดึงตารางที่เห็นอยู่มาทำรายงาน */
+function tableReportHTML(btn) {
+  const scope = btn.closest(".modal") || btn.closest(".card") && btn.closest(".card").parentElement || document.getElementById("app");
+  const card = btn.closest(".card"); let tbl = (card && card.querySelector("table")) || scope.querySelector("table.tbl, table");
+  if (!tbl) return null;
+  const t = tbl.cloneNode(true);
+  $$("button, input, select, .no-print, [data-noexp]", t).forEach(x => { if (x.tagName === "INPUT" || x.tagName === "SELECT") { const s = document.createElement("span"); s.textContent = x.tagName === "SELECT" ? (x.selectedOptions[0] || {}).textContent || "" : x.type === "checkbox" ? (x.checked ? "✓" : "") : x.value; x.replaceWith(s); } else x.remove(); });
+  $$("svg", t).forEach(x => x.remove());
+  // ตัดคอลัมน์ที่ว่างทั้งคอลัมน์ (เช่น คอลัมน์ปุ่ม)
+  const rows = [...t.rows], ncol = Math.max(0, ...rows.map(r => r.cells.length));
+  for (let k = ncol - 1; k >= 0; k--) if (rows.every(r => !r.cells[k] || r.cells[k].colSpan > 1 && r.cells.length < ncol || !r.cells[k].textContent.trim() && !r.cells[k].querySelector("img"))) rows.forEach(r => { if (r.cells[k] && r.cells.length === ncol) r.deleteCell(k); });
+  const kp = scope.querySelector(".kpis, .pay-grid"), kpis = kp ? [...kp.querySelectorAll(".kpi, .mini-kpi")].map(k => { const l = k.querySelector(".lbl, .l"), v = k.querySelector(".val, .v"), sb = k.querySelector(".sub");
+    return l && v ? `<div class="rk"><small>${esc(l.textContent.trim())}</small><b>${esc(v.textContent.trim())}</b>${sb ? `<span>${esc(sb.textContent.trim())}</span>` : ""}</div>` : ""; }).join("") : "";
+  const mt = btn.closest(".modal"), ttl = mt ? ($(".modal-h h3, .modal-title, h3", mt) || {}).textContent || "" : ($(".page-head h2", document.getElementById("app")) || {}).textContent || document.title;
+  const tab = $(".tabs button.on", scope), per = $(".seg button.on, [data-per].on", scope);
+  const dates = $$("input[type=date]", scope).map(x => x.value).filter(Boolean);
+  const sub = [tab ? tab.textContent.trim() : "", dates.length === 2 ? thDate(dates[0]) + " – " + thDate(dates[1]) : per ? per.textContent.trim() : S.range && S.bid ? thDate(S.range.from) + " – " + thDate(S.range.to) : "", "พิมพ์ " + thDate(today())].filter(Boolean).join(" · ");
+  const title = (ttl || "รายงาน").replace(/^[^\wก-๙]+/, "").trim();
+  const head = S.binfo && S.bid ? companyHead(esc(title), esc(sub)) : `<div class="head"><div><h1>${esc(title)}</h1><div class="muted">${esc(sub)}</div></div></div>`;
+  const wide = ncol > 7;
+  return { title, html: head + (kpis ? `<div class="rkpis">${kpis}</div>` : "") + t.outerHTML,
+    css: `@page{size:A4${wide ? " landscape" : ""};margin:10mm}table{font-size:${wide ? 10.5 : 11.5}px}td,th{padding:4px 6px}.rkpis{display:flex;gap:8px;margin:0 0 10px;flex-wrap:wrap}.rk{border:1px solid #dde2ea;border-radius:8px;padding:5px 10px;min-width:120px;display:flex;flex-direction:column}.rk small{color:#667;font-size:10.5px}.rk b{font-size:15px}.rk span{font-size:10px;color:#889}.neg{color:#c0262d}.pos{color:#0f8a4a}.chip{font-size:10px;border:1px solid #ccd;border-radius:8px;padding:0 5px}.q-base{color:#778;font-size:10px}.muted{color:#7b8597}.small{font-size:10.5px}a{color:inherit;text-decoration:none}tr.cr-ev td{background:#f6f7f9}` };
+}
+const SHARE_TRIGGERS = "[data-csv],[data-ucsv],[data-ccsv]", PRINT_SIBS = "[data-print],[data-uprint],[data-cprint],[data-plprint],[data-pshare]";
+function injectShareBtns(root) {
+  $$(SHARE_TRIGGERS, root).forEach(b => { const par = b.parentElement; if (!par || par.querySelector("[data-pshare]")) return;
+    if (par.querySelector(PRINT_SIBS)) return; // มีปุ่มพิมพ์อยู่แล้ว (ปุ่มพิมพ์จะมีทางเลือก PDF / LINE ให้)
+    const x = document.createElement("button"); x.className = b.className.replace(/\bprimary\b/, "") || "btn sm"; x.setAttribute("data-pshare", ""); x.type = "button"; x.innerHTML = `${icon("print")} PDF / LINE`;
+    x.onclick = () => { const r = tableReportHTML(x); if (!r) return toast("ไม่มีข้อมูลในตาราง", "bad"); reportOut(r.title, r.html, r.css); };
+    b.insertAdjacentElement("afterend", x); });
+}
+(() => { let t = 0; const mo = new MutationObserver(() => { clearTimeout(t); t = setTimeout(() => injectShareBtns(document.body), 120); });
+  const go = () => mo.observe(document.body, { childList: true, subtree: true }); if (document.body) go(); else document.addEventListener("DOMContentLoaded", go); })();
 const PAPER_CSS = `@page { size: A4 landscape; margin: 7mm; }
 .pdoc { font-family: "IBM Plex Sans Thai","Sarabun","Noto Sans Thai","Thonburi","Leelawadee UI",Loma,sans-serif; color: #111; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 .pf-head { display: flex; align-items: flex-end; gap: 16px; border-bottom: 2px solid #111; padding-bottom: 5px; }
