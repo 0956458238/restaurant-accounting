@@ -13,7 +13,7 @@ const crypto = require("crypto");
 const { Pool } = require("pg");
 
 const PORT = Number(process.env.PORT) || 3000;
-const BUILD_ID = "4.0.4";
+const BUILD_ID = "4.0.5";
 const INIT_ADMIN_USER = String(process.env.ADMIN_USER || "admin").trim();
 const INIT_ADMIN_PASS = String(process.env.ADMIN_PASS || "admin1234");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -3470,6 +3470,35 @@ route("GET", B + "/stock/usage", async ctx => {
     WHERE m.branch_id=$1 AND m.status='approved' AND m.kind IN ('out','waste') AND m.xfer_id IS NULL AND m.move_date BETWEEN $2 AND $3
     GROUP BY m.move_date, m.item_id, m.kind, i.name, i.unit, i.category ORDER BY m.move_date`, [ctx.branch.id, from, to]);
   return { from, to, showCost, rows: rows.map(r => ({ date: r.move_date, itemId: r.item_id, kind: r.kind, name: r.name, unit: r.unit || "", category: r.category || "", qty: r4(r.q), value: showCost ? r2(r.v) : null, count: r.n })) };
+});
+/* v4.0.5 สรุปผลตรวจนับ: ส่วนต่างของทุกสินค้าในช่วง (ขาด/เกิน) + มูลค่า FIFO + เทียบยอดใช้ */
+route("GET", B + "/stock/count-report", async ctx => {
+  await needBranch(ctx, "stock", "view");
+  if (!stockBoss(ctx)) throw new HttpError(403, "ดูสรุปผลตรวจนับได้เฉพาะผู้จัดการ / ผู้อนุมัติสต็อก");
+  const to = isDate(ctx.query.to) ? ctx.query.to : todayBkk();
+  const from = isDate(ctx.query.from) ? ctx.query.from : to.slice(0, 8) + "01";
+  if (from > to) throw bad("ช่วงวันที่ไม่ถูกต้อง");
+  if ((Date.parse(to) - Date.parse(from)) / 864e5 > 370) throw bad("เลือกช่วงได้ไม่เกิน 1 ปี");
+  const cnt = (await pool.query(`SELECT m.id, m.item_id, m.move_date, m.qty, m.counted, m.balance, m.unit_cost, m.amount, m.note, m.created_by, m.created_at, i.name, i.unit, i.category
+    FROM stock_moves m JOIN stock_items i ON i.id=m.item_id WHERE m.branch_id=$1 AND m.kind='count' AND m.status='approved' AND m.move_date BETWEEN $2 AND $3
+    ORDER BY m.move_date, m.created_at`, [ctx.branch.id, from, to])).rows;
+  const use = (await pool.query(`SELECT item_id, SUM(ABS(qty))::float AS q, SUM(ABS(COALESCE(amount,0)))::float AS v FROM stock_moves
+    WHERE branch_id=$1 AND status='approved' AND kind IN ('out','waste') AND xfer_id IS NULL AND move_date BETWEEN $2 AND $3 GROUP BY item_id`, [ctx.branch.id, from, to])).rows;
+  const U = {}; use.forEach(r => { U[r.item_id] = { q: Number(r.q) || 0, v: Number(r.v) || 0 }; });
+  const items = {};
+  for (const m of cnt) {
+    const it = items[m.item_id] = items[m.item_id] || { itemId: m.item_id, name: m.name, unit: m.unit || "", category: m.category || "", counts: 0, shortQ: 0, overQ: 0, shortV: 0, overV: 0, shortN: 0, events: [] };
+    const d = Number(m.qty) || 0, v = Number(m.amount) || 0;
+    it.counts++; if (d < -1e-9) { it.shortQ += -d; it.shortV += -v; it.shortN++; } else if (d > 1e-9) { it.overQ += d; it.overV += v; }
+    it.events.push({ id: m.id, date: m.move_date, system: r4(Number(m.counted) - d), counted: r4(Number(m.counted)), diff: r4(d), unitCost: r4(Number(m.unit_cost) || 0), value: r2(v), by: m.created_by || "", at: Number(m.created_at) || 0, note: m.note || "" });
+  }
+  const rows = Object.values(items).map(it => { const u = U[it.itemId] || { q: 0, v: 0 }, netQ = r4(it.overQ - it.shortQ), netV = r2(it.overV - it.shortV);
+    const last = it.events[it.events.length - 1];
+    return { ...it, shortQ: r4(it.shortQ), overQ: r4(it.overQ), shortV: r2(it.shortV), overV: r2(it.overV), netQ, netV, useQ: r4(u.q), useV: r2(u.v),
+      pct: u.q > 1e-9 ? r2(netQ / u.q * 100) : null, lastDate: last.date, lastCounted: last.counted, events: it.events.reverse() }; })
+    .sort((a, b) => a.netV - b.netV || a.netQ - b.netQ || a.name.localeCompare(b.name));
+  const sum = k => r2(rows.reduce((a, x) => a + x[k], 0));
+  return { from, to, rows, totals: { counts: cnt.length, items: rows.length, days: new Set(cnt.map(m => m.move_date)).size, shortV: sum("shortV"), overV: sum("overV"), netV: sum("netV"), useV: r2(use.reduce((a, r) => a + (Number(r.v) || 0), 0)) } };
 });
 /* ===== v3.6 ราคาวัตถุดิบตามช่วงเวลา: ทุกครั้งที่ซื้อ/รับเข้า → ราคาต่อหน่วยหลัก ===== */
 async function pricePoints(bids, from, to, withExp) {
