@@ -1005,3 +1005,7 @@ input[data-dv], select[data-dv] { background: #eef1f5 !important; color: #5b6578
 .combo-arrow { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 32px; height: 32px; border: 0; background: transparent; color: var(--muted); font-size: 16px; cursor: pointer; border-radius: 8px; }
 .combo-arrow:hover { background: var(--surface-2); color: var(--text); }
 
+/* v4.0.4 ฟอร์มกระดาษ: ไฟล์ PDF / แชร์ */
+.pfo-thumbs { display: flex; gap: 10px; overflow-x: auto; padding: 4px 2px 8px; } .pfo-thumbs img { height: 190px; border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 2px 8px rgba(0,0,0,.08); flex: none; background: #fff; }
+.pfo-acts { display: grid; gap: 8px; } .pfo-acts .big { height: auto; min-height: 54px; flex-direction: column; align-items: center; justify-content: center; padding: 8px 12px; font-size: 15px; text-decoration: none; }
+.pfo-acts .big small { font-size: 12px; opacity: .8; font-weight: 400; display: block; }

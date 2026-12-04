@@ -1730,8 +1730,9 @@ async function paperFormModal() {
   $("[data-ok]", m.el).onclick = () => { const kind = $("[name=pfk]:checked", m.el).value, month = $("[name=month]", m.el).value || now, blank = +$("[name=blank]", m.el).value, split = $("[name=split]", m.el).checked;
     const sel = $$("[data-pc]:checked", m.el).map(x => x.value); if (!sel.length && !blank) return toast("เลือกหมวดอย่างน้อย 1 หมวด", "bad");
     const its = items.filter(i => sel.includes(i.category || NOCAT));
-    const html = (kind === "both" ? ["out", "count"] : [kind]).map(k => paperFormHTML(k, month, its, sel, blank, split)).join('<div class="pf-break"></div>');
-    m.close(); printHTML((kind === "count" ? "ใบนับสต็อก" : kind === "out" ? "ใบเบิกวัตถุดิบ" : "ฟอร์มเบิก-นับ") + " " + thMonth(month), html, PAPER_CSS); };
+    const title = (kind === "count" ? "ใบนับสต็อก" : kind === "out" ? "ใบเบิกวัตถุดิบ" : "ฟอร์มเบิก-นับ") + " " + thMonth(month);
+    const html = () => (kind === "both" ? ["out", "count"] : [kind]).map(k => paperFormHTML(k, month, its, sel, blank, split)).join('<div class="pf-break"></div>');
+    m.close(); paperOutModal(title, () => (kind === "both" ? ["out", "count"] : [kind]).flatMap(k => paperFormPages(k, month, its, sel, blank, split)), html); };
 }
 function paperFormHTML(kind, month, its, cats, blank, split) {
   const y = +month.slice(0, 4), mo = +month.slice(5, 7), nd = new Date(y, mo, 0).getDate(), WD = ["อา", "จ", "อ", "พ", "พฤ", "ศ", "ส"];
@@ -1752,6 +1753,107 @@ function paperFormHTML(kind, month, its, cats, blank, split) {
   let n = 0; const body = groups.map(g => `<tr class="pf-g"><td colspan="${nd + 4}">${esc(g.cn)}</td></tr>` + g.list.map(it => row(++n, it)).join("")).join("") + (blank ? `<tr class="pf-g"><td colspan="${nd + 4}">เพิ่มเติม</td></tr>` + blanks(blank) : "");
   return table(body || blanks(Math.max(blank, 15)), "");
 }
+/* v4.0.4 วาดฟอร์มลง canvas เอง (เส้นตารางคมชัดทุกเครื่อง) → รูป JPEG ต่อหน้า → ประกอบเป็นไฟล์ PDF จริง
+   → แชร์ (LINE / พิมพ์ / บันทึกไฟล์) ผ่านเมนูแชร์ของมือถือ หรือส่งเข้ากลุ่ม LINE ของสาขา */
+const PF_FONT = '"IBM Plex Sans Thai","Sarabun","Noto Sans Thai","Thonburi","Leelawadee UI",Loma,sans-serif';
+function paperFormPages(kind, month, its, cats, blank, split) {
+  const W = 1754, H = 1240, M = 46, y0 = +month.slice(0, 4), mo = +month.slice(5, 7), nd = new Date(y0, mo, 0).getDate(), WD = ["อา", "จ", "อ", "พ", "พฤ", "ศ", "ส"];
+  const days = Array.from({ length: nd }, (_, k) => { const w = new Date(y0, mo - 1, k + 1).getDay(); return { d: k + 1, w, we: w === 0 || w === 6 }; });
+  const isOut = kind === "out", title = isOut ? "ใบเบิกวัตถุดิบประจำเดือน" : "ใบนับสต็อกประจำเดือน";
+  const cNo = 40, cName = 300, cU = 74, cT = 92, cD = (W - 2 * M - cNo - cName - cU - cT) / nd, RH = 37, GH = 28, TH1 = 30, TH2 = 20, SIG = 44;
+  const xs = [M, M + cNo, M + cNo + cName, M + cNo + cName + cU]; days.forEach((_, k) => xs.push(xs[3] + cD * (k + 1))); const xEnd = W - M;
+  const groups = cats.map(cn => ({ cn, list: its.filter(i => (i.category || NOCAT) === cn).sort((a, b) => a.name.localeCompare(b.name, "th")) })).filter(g => g.list.length);
+  const sections = []; // แต่ละ section = ชุดแถวที่พิมพ์ต่อกัน (แยกแผ่นตามหมวด หรือรวม)
+  const blanks = n => Array.from({ length: n }, () => ({ t: "row" }));
+  if (split && groups.length) groups.forEach(g => { let n = 0; sections.push({ cap: g.cn, rows: g.list.map(it => ({ t: "row", n: ++n, it })).concat(blanks(blank)) }); });
+  else { let n = 0; const rows = []; groups.forEach(g => { rows.push({ t: "grp", cn: g.cn }); g.list.forEach(it => rows.push({ t: "row", n: ++n, it })); }); if (blank) { rows.push({ t: "grp", cn: "เพิ่มเติม" }); rows.push(...blanks(blank)); } sections.push({ cap: "", rows: rows.length ? rows : blanks(15) }); }
+  const pages = [];
+  const ellip = (ctx, t, w) => { if (ctx.measureText(t).width <= w) return t; while (t.length > 1 && ctx.measureText(t + "…").width > w) t = t.slice(0, -1); return t + "…"; };
+  sections.forEach(sec => { let i = 0, pg = 0;
+    while (i < sec.rows.length || pg === 0) {
+      const cv = document.createElement("canvas"); cv.width = W; cv.height = H; const g = cv.getContext("2d");
+      g.fillStyle = "#fff"; g.fillRect(0, 0, W, H); g.textBaseline = "middle"; g.fillStyle = "#111";
+      // หัวกระดาษ
+      g.font = `700 34px ${PF_FONT}`; g.fillText(title, M, M + 16); g.font = `400 19px ${PF_FONT}`; g.fillStyle = "#444"; g.fillText(S.binfo.branch.name + (sec.cap ? "  ·  หมวด: " + sec.cap : "") + (pg ? "  ·  (ต่อ)" : ""), M, M + 50);
+      const fx = [[W - M - 610, "เดือน", thMonth(month)], [W - M - 420, isOut ? "ผู้รับผิดชอบ" : "ผู้นับ", ""], [W - M - 200, "ผู้ตรวจ", ""]];
+      fx.forEach(([x, l, v]) => { g.fillStyle = "#555"; g.font = `400 16px ${PF_FONT}`; g.fillText(l, x, M + 10); g.fillStyle = "#111"; if (v) { g.font = `700 24px ${PF_FONT}`; g.fillText(v, x, M + 42); } else { g.strokeStyle = "#666"; g.setLineDash([3, 4]); g.lineWidth = 1.5; g.beginPath(); g.moveTo(x, M + 54); g.lineTo(x + 180, M + 54); g.stroke(); g.setLineDash([]); } });
+      g.fillStyle = "#111"; g.fillRect(M, M + 70, W - 2 * M, 3);
+      g.font = `400 16px ${PF_FONT}`; g.fillStyle = "#333";
+      g.fillText(isOut ? "เขียนจำนวนที่เบิกในช่องวันที่ที่เบิก (หน่วยตามช่อง “หน่วย”) · เบิกหลายรอบในวันเดียว เขียนรวม หรือใช้ + เช่น 2+1" : "เขียนจำนวนคงเหลือที่นับได้ในช่องวันที่ที่นับ (หน่วยตามช่อง “หน่วย”) · นับเวลาเดิมทุกวัน เช่น ก่อนปิดร้าน", M, M + 92);
+      // หัวตาราง
+      let y = M + 108; const top = y;
+      g.fillStyle = "#e9ecf1"; g.fillRect(M, y, xEnd - M, TH1 + TH2); days.forEach((x, k) => { if (x.we) { g.fillStyle = "#d5dbe3"; g.fillRect(xs[3] + cD * k, y, cD, TH1 + TH2); } });
+      g.fillStyle = "#111"; g.font = `600 17px ${PF_FONT}`; g.textAlign = "center";
+      g.fillText("#", M + cNo / 2, y + (TH1 + TH2) / 2); g.fillText("รายการ", xs[1] + cName / 2, y + (TH1 + TH2) / 2); g.fillText("หน่วย", xs[2] + cU / 2, y + (TH1 + TH2) / 2); g.fillText(isOut ? "รวม" : "หมายเหตุ", xEnd - cT / 2, y + (TH1 + TH2) / 2);
+      days.forEach((x, k) => { const cx = xs[3] + cD * k + cD / 2; g.font = `700 17px ${PF_FONT}`; g.fillStyle = "#111"; g.fillText(String(x.d), cx, y + TH1 / 2 + 1); g.font = `400 12px ${PF_FONT}`; g.fillStyle = "#444"; g.fillText(WD[x.w], cx, y + TH1 + TH2 / 2); });
+      y += TH1 + TH2;
+      const bottom = H - M - SIG - 26; const drawn = [];
+      while (i < sec.rows.length) { const r = sec.rows[i], h = r.t === "grp" ? GH : RH; if (y + h > bottom) break;
+        if (r.t === "grp") { g.fillStyle = "#dde2e9"; g.fillRect(M, y, xEnd - M, GH); g.fillStyle = "#111"; g.textAlign = "left"; g.font = `700 17px ${PF_FONT}`; g.fillText(r.cn, M + 8, y + GH / 2 + 1); }
+        else { days.forEach((x, k) => { if (x.we) { g.fillStyle = "#f1f3f6"; g.fillRect(xs[3] + cD * k, y, cD, RH); } });
+          g.fillStyle = "#666"; g.textAlign = "center"; g.font = `400 14px ${PF_FONT}`; if (r.n) g.fillText(String(r.n), M + cNo / 2, y + RH / 2 + 1);
+          if (r.it) { g.fillStyle = "#111"; g.textAlign = "left"; g.font = `500 18px ${PF_FONT}`; g.fillText(ellip(g, r.it.name, cName - 14), xs[1] + 8, y + RH / 2 + 1); g.textAlign = "center"; g.font = `400 15px ${PF_FONT}`; g.fillStyle = "#333"; g.fillText(ellip(g, prefU(r.it, isOut ? "out" : "count"), cU - 6), xs[2] + cU / 2, y + RH / 2 + 1); } }
+        drawn.push([y, h, r.t]); y += h; i++; }
+      if (!drawn.length && i < sec.rows.length) { i++; continue; }
+      // แถวผู้บันทึก
+      const sigY = y; g.fillStyle = "#f7f8fa"; g.fillRect(M, sigY, xEnd - M, SIG); g.fillStyle = "#111"; g.textAlign = "left"; g.font = `600 15px ${PF_FONT}`; g.fillText("ผู้บันทึก (ชื่อย่อ)", M + 8, sigY + SIG / 2 + 1);
+      const tableBottom = sigY + SIG;
+      // เส้นตาราง
+      g.strokeStyle = "#222"; g.lineWidth = 1.3; g.beginPath();
+      [top, top + TH1 + TH2].forEach(yy => { g.moveTo(M, yy); g.lineTo(xEnd, yy); });
+      drawn.forEach(([yy, h]) => { g.moveTo(M, yy + h); g.lineTo(xEnd, yy + h); });
+      g.moveTo(M, tableBottom); g.lineTo(xEnd, tableBottom); g.stroke();
+      g.beginPath(); g.moveTo(xs[3], top + TH1); g.lineTo(xEnd - cT, top + TH1); g.lineWidth = 0.8; g.strokeStyle = "#777"; g.stroke();
+      g.beginPath(); g.strokeStyle = "#222"; g.lineWidth = 1.3;
+      const vx = [M, xs[1], xs[2], xs[3]].concat(days.map((_, k) => xs[3] + cD * (k + 1))).concat([xEnd]);
+      vx.forEach((x, k) => { let yy = top; drawn.forEach(([ry, h, t]) => { if (t === "grp" && k > 0 && k < vx.length - 1) { g.moveTo(x, yy); g.lineTo(x, ry); yy = ry + h; } }); g.moveTo(x, yy); g.lineTo(x, k === 1 || k === 2 ? (drawn.length ? tableBottom - SIG : tableBottom) : tableBottom); });
+      g.stroke();
+      g.lineWidth = 2.6; g.strokeStyle = "#111"; g.strokeRect(M, top, xEnd - M, tableBottom - top); g.beginPath(); g.moveTo(M, top + TH1 + TH2); g.lineTo(xEnd, top + TH1 + TH2); g.moveTo(M, sigY); g.lineTo(xEnd, sigY); g.moveTo(xs[3], top); g.lineTo(xs[3], tableBottom); g.moveTo(xEnd - cT, top); g.lineTo(xEnd - cT, tableBottom); g.stroke();
+      // ท้ายกระดาษ
+      g.textAlign = "left"; g.font = `400 13px ${PF_FONT}`; g.fillStyle = "#888"; g.fillText("พิมพ์จากระบบบัญชี · " + thDate(today()), M, H - M + 14);
+      pages.push(cv); pg++; if (i >= sec.rows.length) break; } });
+  pages.forEach((cv, k) => { const g = cv.getContext("2d"); g.textAlign = "right"; g.font = `400 13px ${PF_FONT}`; g.fillStyle = "#888"; g.fillText("หน้า " + (k + 1) + " / " + pages.length, W - M, H - M + 14); });
+  return pages;
+}
+// ประกอบ PDF จากรูป JPEG (A4 แนวนอน) — ไม่ต้องใช้ไลบรารี
+function jpegsToPdf(jpegs) { // jpegs: [{bytes: Uint8Array, w, h}]
+  const enc = new TextEncoder(), parts = [], offs = []; let len = 0;
+  const add = x => { const b = typeof x === "string" ? enc.encode(x) : x; parts.push(b); len += b.length; };
+  const obj = (n, body, stream) => { offs[n] = len; add(n + " 0 obj\n" + body + (stream ? "\nstream\n" : "\nendobj\n")); if (stream) { add(stream); add("\nendstream\nendobj\n"); } };
+  const PW = 842, PH = 595, n = jpegs.length; add("%PDF-1.4\n%\xFF\xFF\n");
+  obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+  obj(2, `<< /Type /Pages /Kids [${jpegs.map((_, k) => (3 + k * 3) + " 0 R").join(" ")}] /Count ${n} >>`);
+  jpegs.forEach((j, k) => { const p = 3 + k * 3, im = p + 1, ct = p + 2, cs = `q ${PW} 0 0 ${PH} 0 0 cm /Im0 Do Q`;
+    obj(p, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PW} ${PH}] /Resources << /XObject << /Im0 ${im} 0 R >> >> /Contents ${ct} 0 R >>`);
+    obj(im, `<< /Type /XObject /Subtype /Image /Width ${j.w} /Height ${j.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${j.bytes.length} >>`, j.bytes);
+    obj(ct, `<< /Length ${cs.length} >>`, enc.encode(cs)); });
+  const total = 3 + n * 3, xref = len; let x = "xref\n0 " + total + "\n0000000000 65535 f \n"; for (let k = 1; k < total; k++) x += String(offs[k]).padStart(10, "0") + " 00000 n \n";
+  add(x + "trailer\n<< /Size " + total + " /Root 1 0 R >>\nstartxref\n" + xref + "\n%%EOF");
+  return new Blob(parts, { type: "application/pdf" });
+}
+const cvJpeg = cv => new Promise(r => cv.toBlob(b => r(b), "image/jpeg", 0.86));
+async function paperOutModal(title, mkPages, mkHtml) {
+  const m = openModal({ title: "📄 " + esc(title), body: `<div data-pv style="text-align:center;padding:30px"><div class="spinner"></div><div class="small muted" style="margin-top:8px">กำลังสร้างไฟล์…</div></div>`, foot: `<button class="btn" data-close>ปิด</button>` });
+  try { await document.fonts.load(`500 18px ${PF_FONT}`); await document.fonts.load(`700 18px ${PF_FONT}`); } catch (e) {}
+  await new Promise(r => setTimeout(r, 30));
+  const cvs = mkPages(), blobs = await Promise.all(cvs.map(cvJpeg));
+  const pdf = jpegsToPdf(await Promise.all(blobs.map(async (b, k) => ({ bytes: new Uint8Array(await b.arrayBuffer()), w: cvs[k].width, h: cvs[k].height }))));
+  const fname = title.replace(/[\\/:*?"<>|]/g, "-") + ".pdf", file = new File([pdf], fname, { type: "application/pdf" }), url = URL.createObjectURL(pdf);
+  const canShare = !!(navigator.canShare && navigator.canShare({ files: [file] }));
+  let lineOk = false; try { lineOk = (await bapi("GET", "/line/available")).ok; } catch (e) {}
+  $("[data-pv]", m.el).outerHTML = `<div class="pfo-thumbs">${cvs.map((cv, k) => `<img src="${cv.toDataURL("image/jpeg", 0.6)}" alt="หน้า ${k + 1}">`).join("")}</div>
+    <div class="small muted" style="text-align:center;margin:6px 0 12px">${cvs.length} หน้า · A4 แนวนอน · ${(pdf.size / 1024).toFixed(0)} KB</div>
+    <div class="pfo-acts">${canShare ? `<button class="btn primary big" data-share>📤 แชร์ไฟล์ PDF<small>ส่ง LINE · พิมพ์ · บันทึกลงเครื่อง</small></button>` : ""}
+      <a class="btn ${canShare ? "" : "primary"} big" href="${url}" download="${esc(fname)}" data-dl>⬇️ ดาวน์โหลด PDF<small>เปิดไฟล์แล้วกดแชร์ → พิมพ์ได้</small></a>
+      ${lineOk ? `<button class="btn big" data-line>💬 ส่งเข้ากลุ่ม LINE สาขา<small>ส่งเป็นรูป ${cvs.length} หน้า</small></button>` : ""}
+      <button class="btn big" data-web>🖨 พิมพ์จากหน้าเว็บ<small>สำหรับคอมพิวเตอร์</small></button></div>`;
+  const sh = $("[data-share]", m.el); if (sh) sh.onclick = async () => { try { await navigator.share({ files: [file], title }); } catch (e) { if (e && e.name !== "AbortError") toast("แชร์ไม่สำเร็จ — ลองกดดาวน์โหลด", "bad"); } };
+  const ln = $("[data-line]", m.el); if (ln) ln.onclick = () => withBtn(ln, async () => { const imgs = await Promise.all(blobs.map(b => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(b); })));
+      for (let k = 0; k < imgs.length; k += 4) await bapi("POST", "/line/images", { title: title + (imgs.length > 4 ? ` (${Math.floor(k / 4) + 1})` : ""), images: imgs.slice(k, k + 4) });
+      toast("ส่งเข้ากลุ่ม LINE แล้ว"); }).catch(() => {});
+  $("[data-web]", m.el).onclick = () => { m.close(); printHTML(title, mkHtml(), PAPER_CSS); };
+  const prevClose = m.close; m.close = () => { URL.revokeObjectURL(url); prevClose(); };
+}
 const PAPER_CSS = `@page { size: A4 landscape; margin: 7mm; }
 .pdoc { font-family: "IBM Plex Sans Thai","Sarabun","Noto Sans Thai","Thonburi","Leelawadee UI",Loma,sans-serif; color: #111; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 .pf-head { display: flex; align-items: flex-end; gap: 16px; border-bottom: 2px solid #111; padding-bottom: 5px; }
@@ -1759,7 +1861,7 @@ const PAPER_CSS = `@page { size: A4 landscape; margin: 7mm; }
 .pf-m { display: flex; gap: 14px; } .pf-m div { display: flex; flex-direction: column; min-width: 92px; } .pf-m small { font-size: 9.5px; color: #555; } .pf-m b { font-size: 14px; } .pf-m i { display: block; border-bottom: 1px dotted #555; height: 18px; min-width: 120px; }
 .pf-hint { font-size: 10px; color: #333; margin: 4px 0 5px; } .pf-cat { font-size: 12px; font-weight: 700; margin: 0 0 4px; padding: 2px 8px; background: #111; color: #fff; display: inline-block; border-radius: 3px; }
 .pf-tbl { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 10.5px; }
-.pf-tbl th, .pf-tbl td { border: 0.6px solid #555; padding: 0 2px; height: 6.4mm; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pf-tbl th, .pf-tbl td { border: 1px solid #222 !important; padding: 0 2px; height: 6.4mm; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .pf-tbl thead th { background: #eef0f3; font-weight: 600; text-align: center; height: auto; padding: 1px 0; }
 .pf-tbl th.c-d { font-size: 10px; } .pf-tbl th.c-w { font-size: 7.5px; font-weight: 400; color: #444; }
 .pf-tbl .we { background: #f2f2f2; } .pf-tbl thead .we { background: #dfe3e8; }
