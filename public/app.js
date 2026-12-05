@@ -2,7 +2,7 @@
 (() => {
 "use strict";
 
-const APP_BUILD = "4.0.14"; // ต้องตรงกับ BUILD_ID ใน server.js — ถ้าไม่ตรง แปลว่าอัปโหลดไฟล์ไม่ครบ (แจ้งเตือนบนจอ)
+const APP_BUILD = "4.0.16"; // ต้องตรงกับ BUILD_ID ใน server.js — ถ้าไม่ตรง แปลว่าอัปโหลดไฟล์ไม่ครบ (แจ้งเตือนบนจอ)
 /* ===================== utils ===================== */
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
@@ -5149,8 +5149,14 @@ async function adminAttention(box, keep) {
   const total = alerts.reduce((a, x) => a + x.items.filter(i => i.pg === "approvals").reduce((s2, i) => s2 + i.n, 0), 0);
   const lines = r.lines.filter(l => l.state === st.tab), pendN = r.lines.filter(l => l.state === "pending").length, apprN = r.lines.length - pendN;
   // รวมตามสินค้า (ชื่อ + หน่วย) แยกคอลัมน์ตามสาขา
-  const groups = {}; lines.forEach(l => { const k = l.name.trim().toLowerCase() + "|" + l.unit; const g = groups[k] = groups[k] || { k, name: l.name, unit: l.unit, category: l.category, lines: [], by: {} }; g.lines.push(l); g.by[l.branchId] = (g.by[l.branchId] || 0) + Number(l.qty); });
-  const gl = Object.values(groups).sort((a, b) => (a.category || "").localeCompare(b.category || "") || a.name.localeCompare(b.name));
+  // v4.0.15 แยกตามผู้ค้า + บอกปริมาณต่อหน่วย (เช่น 1 ถุง = 2 กก.)
+  const groups = {}; lines.forEach(l => { const pa = (l.party || "").trim(), k = pa.toLowerCase() + "|" + l.name.trim().toLowerCase() + "|" + l.unit;
+    const g = groups[k] = groups[k] || { k, party: pa, name: l.name, unit: l.unit, category: l.category, lines: [], by: {}, per: null, baseUnit: "" }; g.lines.push(l); g.by[l.branchId] = (g.by[l.branchId] || 0) + Number(l.qty);
+    if (l.baseQty && l.baseUnit && l.baseUnit !== l.unit && Number(l.qty) > 0) { g.per = Math.round(l.baseQty / Number(l.qty) * 10000) / 10000; g.baseUnit = l.baseUnit; } });
+  const gl = Object.values(groups).sort((a, b) => (a.category ? 0 : 1) - (b.category ? 0 : 1) || (a.category || "").localeCompare(b.category || "", "th") || (a.party ? 0 : 1) - (b.party ? 0 : 1) || a.party.localeCompare(b.party, "th") || a.name.localeCompare(b.name, "th"));
+  const perTxt = g => g.per ? `1 ${esc(g.unit)} = ${fmtQ(g.per)} ${esc(g.baseUnit)}` : "";
+  const qBase = (g, q) => g.per ? ` <span class="muted small">(${fmtQ(q * g.per)} ${esc(g.baseUnit)})</span>` : "";
+  const sups = [...new Set(gl.map(g => g.party))], multiSup = sups.length > 1 || sups[0];
   const cols = brs.filter(b => lines.some(l => l.branchId === b.id));
   const est = l => (Number(l.price) || 0) * Number(l.qty), grand = lines.reduce((a, l) => a + est(l), 0);
   const nm = b => esc(b.code || b.name.replace(/^สาขา\s*/, "").slice(0, 12));
@@ -5158,14 +5164,15 @@ async function adminAttention(box, keep) {
   box.innerHTML = `<div class="card attn-card" style="margin-bottom:14px"><div class="card-h"><h3 class="grow">🔔 แจ้งเตือน & รออนุมัติ ทุกสาขา</h3>${total ? `<span class="chip warn">รออนุมัติรวม ${total}</span>` : ""}</div>
     ${alerts.length ? `<div class="attn-grid">${alerts.map(({ b, items }) => `<div class="attn-b"><div class="row" style="gap:8px;margin-bottom:6px">${bdotH(b, `width:26px;height:26px;font-size:10px;border-radius:7px;background:${esc(b.color)}`)}<b class="grow">${esc(b.name)}</b></div>
       ${items.map(i => `<button class="attn-i ${i.cl}" data-go="${b.id}|${i.pg}|${i.k}"><span class="grow">${i.t}</span><b>${i.n}</b><span>›</span></button>`).join("")}</div>`).join("")}</div>` : `<div class="card-b muted">ไม่มีรายการค้าง ทุกสาขาเรียบร้อย 👍</div>`}</div>
-  <div class="card" style="margin-bottom:14px"><div class="card-h wrap"><h3 class="grow">🛒 รายการสั่งซื้อรวมทุกสาขา</h3>${!pend && lines.length ? `<button class="btn sm" data-prt>${icon("print")} พิมพ์ใบสั่งของรวม</button>` : ""}</div>
+  <div class="card" style="margin-bottom:14px"><div class="card-h wrap"><h3 class="grow">🛒 รายการสั่งซื้อรวมทุกสาขา</h3>${!pend && lines.length ? `${multiSup ? `<button class="btn sm" data-prt2>${icon("print")} แยกใบตามผู้ค้า</button>` : ""}${new Set(gl.map(g => g.category || "")).size > 1 ? `<button class="btn sm" data-prt3>${icon("print")} แยกใบตามหมวด</button>` : ""}<button class="btn sm" data-prt>${icon("print")} พิมพ์ใบสั่งของรวม</button>` : ""}</div>
     <div class="tabs" style="padding:0 16px"><button data-tab="pending" class="${pend ? "on" : ""}">รออนุมัติ (${pendN})</button><button data-tab="approved" class="${pend ? "" : "on"}">อนุมัติแล้ว รอซื้อ (${apprN})</button></div>
     ${!gl.length ? emptyBox(pend ? "ไม่มีรายการขอซื้อรออนุมัติ" : "ไม่มีรายการที่อนุมัติแล้วรอซื้อ", "check") : `
     <div class="muted small" style="padding:8px 16px 0">${pend ? "ติ๊กเลือกแล้วกดอนุมัติ/ไม่อนุมัติด้านล่าง · แตะชื่อสินค้าเพื่อตัดสินแยกรายสาขา" : "รายการที่อนุมัติแล้วแต่สาขายังไม่ได้กด “ซื้อแล้ว” — ใช้สั่งของรวมครั้งเดียว"}</div>
     <div class="tbl-wrap"><table class="tbl po-sum"><thead><tr><th style="width:30px"><input type="checkbox" data-sall></th><th>รายการ</th>${cols.map(b => `<th class="num" title="${esc(b.name)}">${nm(b)}</th>`).join("")}<th class="num">รวมต้องสั่ง</th><th class="num">≈ ราคา</th></tr></thead><tbody>
-    ${gl.map(g => { const gEst = g.lines.reduce((a, l) => a + est(l), 0), on = st.open[g.k];
-      return `<tr class="po-g ${on ? "open" : ""}"><td><input type="checkbox" data-sg="${esc(g.k)}" ${st.sel[g.k] ? "checked" : ""}></td><td><button class="linkish" data-og="${esc(g.k)}"><b>${esc(g.name)}</b> <span class="muted">${on ? "▾" : "▸"}</span></button>${g.category ? `<div class="muted small">${esc(g.category)}</div>` : ""}</td>
-        ${cols.map(b => `<td class="num">${g.by[b.id] ? `<b>${fmtQ(g.by[b.id])}</b>` : `<span class="muted">-</span>`}</td>`).join("")}<td class="num"><b class="po-tot">${fmtQ(g.lines.reduce((a, l) => a + Number(l.qty), 0))}</b> <span class="small">${esc(g.unit)}</span></td><td class="num">${gEst ? fmt(gEst) : "-"}</td></tr>
+    ${gl.map((g, gi) => { const gEst = g.lines.reduce((a, l) => a + est(l), 0), on = st.open[g.k];
+      const hd = (gi === 0 || (gl[gi - 1].category || "") !== (g.category || "")) ? `<tr class="po-cath"><td colspan="${cols.length + 4}">${esc(g.category || "ไม่ระบุหมวด")}</td></tr>` : "";
+      return hd + `<tr class="po-g ${on ? "open" : ""}"><td><input type="checkbox" data-sg="${esc(g.k)}" ${st.sel[g.k] ? "checked" : ""}></td><td><button class="linkish" data-og="${esc(g.k)}"><b>${esc(g.name)}</b> <span class="muted">${on ? "▾" : "▸"}</span></button><div class="muted small">${[g.party ? "🏪 " + esc(g.party) : "", perTxt(g), g.category ? esc(g.category) : ""].filter(Boolean).join(" · ")}</div></td>
+        ${cols.map(b => `<td class="num">${g.by[b.id] ? `<b>${fmtQ(g.by[b.id])}</b>` : `<span class="muted">-</span>`}</td>`).join("")}<td class="num"><b class="po-tot">${fmtQ(g.lines.reduce((a, l) => a + Number(l.qty), 0))}</b> <span class="small">${esc(g.unit)}</span>${qBase(g, g.lines.reduce((a, l) => a + Number(l.qty), 0))}</td><td class="num">${gEst ? fmt(gEst) : "-"}</td></tr>
         ${on ? g.lines.map(l => `<tr class="po-sub"><td></td><td colspan="${cols.length + 3}"><div class="row wrap" style="gap:8px"><span class="grow"><b>${esc(bOf(l.branchId).name)}</b> · ${fmtQ(l.qty)} ${esc(l.unit)} · ${esc(l.poNo)}${l.photos ? ` · 📷 ${l.photos} รูป` : ""} · ขอโดย ${esc(l.createdBy)}${l.left != null ? ` · เหลือ ${fmtQ(l.left)}` : ""}${l.note ? `<br><span class="small">📝 ${esc(l.note)}</span>` : ""}</span>
           ${pend ? `<button class="btn sm primary" data-l1="${l.poId}|${l.shopId}">อนุมัติ</button><button class="btn sm" data-l0="${l.poId}|${l.shopId}">ไม่อนุมัติ</button>` : `<button class="btn sm primary" data-lbuy="${l.shopId}">ซื้อแล้ว</button><button class="btn sm ghost danger-t" data-lcx="${l.branchId}|${l.poId}|${l.shopId}">ยกเลิก</button>`}</div></td></tr>`).join("") : ""}`; }).join("")}</tbody>
     <tfoot><tr><td></td><td>รวม ${gl.length} รายการ</td>${cols.map(b => `<td class="num small">${lines.filter(l => l.branchId === b.id).length} รายการ</td>`).join("")}<td></td><td class="num">${grand ? fmt(grand) : "-"}</td></tr></tfoot></table></div>
@@ -5199,12 +5206,34 @@ async function adminAttention(box, keep) {
   const rj = $("[data-rjsel]", box); if (rj) rj.onclick = () => decide(selItems(), false);
   $$("[data-l1]", box).forEach(b => { b.onclick = () => { const [poId, shopId] = b.dataset.l1.split("|"); decide([{ poId, shopId }], true); }; });
   $$("[data-l0]", box).forEach(b => { b.onclick = () => { const [poId, shopId] = b.dataset.l0.split("|"); const l = lines.find(x => x.shopId === shopId); decide([{ poId, shopId }], false, l.name + " (" + bOf(l.branchId).name + ")"); }; });
-  const pr = $("[data-prt]", box); if (pr) pr.onclick = () => {
-    const head = `<div class="head"><div><h1>ใบสั่งของรวมทุกสาขา</h1><div class="muted">รายการที่อนุมัติแล้ว รอซื้อ</div></div><div style="text-align:right"><h2>${thDate(today())}</h2><div class="muted">${gl.length} รายการ · ${cols.length} สาขา</div></div></div>`;
-    printHTML("ใบสั่งของรวม " + today(), head + `<table class="po-t"><thead><tr><th>#</th><th>รายการ</th>${cols.map(b => `<th class="num">${nm(b)}</th>`).join("")}<th class="num">รวม</th><th>หน่วย</th><th class="ck">✓</th></tr></thead><tbody>
-      ${gl.map((g, i) => `<tr><td>${i + 1}</td><td><b>${esc(g.name)}</b>${g.category ? `<div class="muted small">${esc(g.category)}</div>` : ""}${g.lines.filter(l => l.note).map(l => `<div class="small">📝 ${esc(nm(bOf(l.branchId)))}: ${esc(l.note)}</div>`).join("")}</td>${cols.map(b => `<td class="num">${g.by[b.id] ? fmtQ(g.by[b.id]) : "-"}</td>`).join("")}<td class="num"><b>${fmtQ(g.lines.reduce((a, l) => a + Number(l.qty), 0))}</b></td><td>${esc(g.unit)}</td><td class="ck"><span class="box"></span></td></tr>`).join("")}</tbody></table>
-      <div class="muted small" style="margin-top:10px">สาขา: ${cols.map(b => `${nm(b)} = ${esc(b.name)}`).join(" · ")}</div>`, PO_PRINT_CSS);
+  // ใบสั่งของรวม: แยกหัวข้อตามผู้ค้า + ปริมาณต่อหน่วย · perSup = หน้าละ 1 ผู้ค้า (ส่งให้แต่ละร้าน)
+  // ใบสั่งของรวม: ผู้ค้า → หมวด (เนื้อสัตว์ / ผัก ...) + ปริมาณต่อหน่วย · mode: "" = ใบเดียว · "sup" = หน้าละผู้ค้า · "cat" = หน้าละหมวด
+  const printAll = mode => {
+    const tot = g => g.lines.reduce((a, l) => a + Number(l.qty), 0), catOf = g => g.category || "ไม่ระบุหมวด";
+    const sortCat = arr => [...new Set(arr)].sort((x, y) => (x === "ไม่ระบุหมวด" ? 1 : 0) - (y === "ไม่ระบุหมวด" ? 1 : 0) || x.localeCompare(y, "th"));
+    const sortSup = arr => [...new Set(arr)].sort((x, y) => (x ? 0 : 1) - (y ? 0 : 1) || x.localeCompare(y, "th"));
+    const sumOf = xs => xs.reduce((a, g) => a + g.lines.reduce((b, l) => b + est(l), 0), 0);
+    const tbl = (gs, colsX, showSup) => { const span = colsX.length + 5; let n = 0;
+      const rowH = g => `<tr><td>${++n}</td><td><b>${esc(g.name)}</b>${g.per ? `<div class="small">📦 ${perTxt(g)}</div>` : ""}${!showSup && multiSup && g.party ? `<div class="muted small">🏪 ${esc(g.party)}</div>` : ""}${g.lines.filter(l => l.note).map(l => `<div class="small">📝 ${esc(nm(bOf(l.branchId)))}: ${esc(l.note)}</div>`).join("")}</td>
+        ${colsX.map(b => `<td class="num">${g.by[b.id] ? fmtQ(g.by[b.id]) : "-"}</td>`).join("")}<td class="num"><b>${fmtQ(tot(g))}</b>${g.per ? `<div class="small muted">= ${fmtQ(tot(g) * g.per)} ${esc(g.baseUnit)}</div>` : ""}</td><td>${esc(g.unit)}</td><td class="ck">☐</td></tr>`;
+      const cats = xs => sortCat(xs.map(catOf)).map(c => { const ys = xs.filter(g => catOf(g) === c).sort((a, b) => a.name.localeCompare(b.name, "th"));
+        return `<tr class="po-cat"><td colspan="${span}">${esc(c)} <small>${ys.length} รายการ</small></td></tr>` + ys.map(rowH).join(""); }).join("");
+      return `<table class="po-t"><thead><tr><th>#</th><th>รายการ</th>${colsX.map(b => `<th class="num">${nm(b)}</th>`).join("")}<th class="num">รวม</th><th>หน่วย</th><th class="ck">✓</th></tr></thead><tbody>
+        ${showSup ? sortSup(gs.map(g => g.party)).map(pa => { const xs = gs.filter(g => g.party === pa), sub = sumOf(xs);
+          return `<tr class="po-sup"><td colspan="${span}">🏪 ${esc(pa || "ยังไม่ระบุผู้ค้า")} <small>${xs.length} รายการ${sub ? " · ≈ " + fmt(sub) : ""}</small></td></tr>` + cats(xs); }).join("") : cats(gs)}</tbody></table>`; };
+    const head = (sub, tag) => `<div class="head"><div><h1>ใบสั่งของรวมทุกสาขา</h1><div class="muted">${tag ? tag + " · " : ""}รายการที่อนุมัติแล้ว รอซื้อ</div></div><div style="text-align:right"><h2>${thDate(today())}</h2><div class="muted">${sub}</div></div></div>`;
+    const legend = cs => `<div class="muted small" style="margin-top:10px">สาขา: ${cs.map(b => `${nm(b)} = ${esc(b.name)}`).join(" · ")}</div>`;
+    const page = (gs, tag, showSup, last) => { const cs = cols.filter(b => gs.some(g => g.by[b.id]));
+      return `<div${last ? "" : ' style="page-break-after:always;break-after:page"'}>` + head(`${gs.length} รายการ · ${cs.length} สาขา`, tag) + tbl(gs, cs, showSup) + legend(cs) + `</div>`; };
+    let html;
+    if (mode === "sup") { const ks = sortSup(gl.map(g => g.party)); html = ks.map((su, k) => page(gl.filter(g => g.party === su), `ผู้ค้า: <b>${esc(su || "ยังไม่ระบุ")}</b>`, false, k === ks.length - 1)).join(""); }
+    else if (mode === "cat") { const ks = sortCat(gl.map(catOf)); html = ks.map((c, k) => page(gl.filter(g => catOf(g) === c), `หมวด: <b>${esc(c)}</b>`, multiSup, k === ks.length - 1)).join(""); }
+    else html = head(`${gl.length} รายการ · ${cols.length} สาขา${multiSup ? " · " + sups.length + " ผู้ค้า" : ""}`) + tbl(gl, cols, multiSup) + legend(cols);
+    printHTML("ใบสั่งของรวม " + today() + (mode === "sup" ? " (แยกตามผู้ค้า)" : mode === "cat" ? " (แยกตามหมวด)" : ""), html, PO_PRINT_CSS + `.po-cat td{background:#fafbfd !important;font-weight:600;color:#334;padding:5px 8px 5px 18px;border-top:1px solid #dde3ee}.po-cat small{font-weight:400;color:#889}`);
   };
+  const pr = $("[data-prt]", box); if (pr) pr.onclick = () => printAll("");
+  const pr2 = $("[data-prt2]", box); if (pr2) pr2.onclick = () => printAll("sup");
+  const pr3 = $("[data-prt3]", box); if (pr3) pr3.onclick = () => printAll("cat");
 }
 const COLORS = ["#1f6feb", "#0f8a4a", "#f47230", "#6a4ce2", "#d92d20", "#0891b2", "#c2410c", "#be185d", "#4d7c0f", "#18212f"];
 ADMIN_PAGES.branches = { title: "จัดการสาขา", async render(c) {
