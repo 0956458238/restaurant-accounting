@@ -1055,3 +1055,8 @@ input[data-dv], select[data-dv] { background: #eef1f5 !important; color: #5b6578
 .chip-btn.add { border-style: dashed; color: var(--primary); }
 .ver-warn { position: fixed; left: 10px; right: 10px; bottom: 10px; z-index: 9999; background: #b42318; color: #fff; padding: 10px 40px 10px 14px; border-radius: 12px; font-size: 13.5px; line-height: 1.5; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
 .ver-warn button { position: absolute; right: 8px; top: 6px; background: none; border: 0; color: #fff; font-size: 20px; cursor: pointer; }
+/* v4.0.13 ผู้ค้าในรายการที่จะซื้อ */
+.sh-party { display: flex; align-items: center; gap: 6px; flex: 1 1 100%; min-width: 0; } .sh-party .combo { flex: 1; min-width: 0; } .sh-party .combo input { width: 100%; }
+.sh-pl { font-size: 12.5px; color: var(--text-2); white-space: nowrap; }
+.cf-sup { margin: 10px 0 4px; padding: 6px 10px; background: var(--surface-2); border-radius: 8px; font-weight: 600; }
+.ss-tbl .ss-g td { background: var(--surface-2); font-weight: 600; } .ss-st { color: var(--warn); }
