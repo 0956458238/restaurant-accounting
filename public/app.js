@@ -2,7 +2,7 @@
 (() => {
 "use strict";
 
-const APP_BUILD = "4.0.13"; // ต้องตรงกับ BUILD_ID ใน server.js — ถ้าไม่ตรง แปลว่าอัปโหลดไฟล์ไม่ครบ (แจ้งเตือนบนจอ)
+const APP_BUILD = "4.0.14"; // ต้องตรงกับ BUILD_ID ใน server.js — ถ้าไม่ตรง แปลว่าอัปโหลดไฟล์ไม่ครบ (แจ้งเตือนบนจอ)
 /* ===================== utils ===================== */
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
@@ -1762,6 +1762,32 @@ async function stockShop(c, st, self) {
     }).catch(() => {});
   };
 }
+// v4.0.14 แก้ไขใบสั่งซื้อ (เลขที่เดิม) — แก้ได้เฉพาะรายการที่ยังไม่ได้ซื้อ
+function poEditModal(p, d, items, after) {
+  const rowOf = l => d.items.find(x => x.id === l.shopId) || {};
+  const ed = p.lines.filter(l => l.st !== "no" && rowOf(l).status === "open"), ro = p.lines.filter(l => l.st !== "no" && rowOf(l).status !== "open");
+  const st = {}; ed.forEach(l => { st[l.shopId] = { qty: l.qty, unit: l.unit, party: l.party || "", note: l.note || "", remove: false }; });
+  const itOf = l => l.itemId && items.find(i => i.id === l.itemId);
+  const m = openModal({ title: "✏️ แก้ไข " + esc(p.poNo), size: "lg", body: `<div class="info-box" style="margin-bottom:12px">แก้จำนวน / หน่วย / ผู้ค้า / หมายเหตุ ได้ทุกรายการที่ยังไม่ได้ซื้อ · กด “เอาออก” = รายการกลับไปอยู่ในลิสต์ “ต้องซื้อ”${p.status === "approved" ? " · ใบยังคงสถานะอนุมัติแล้ว" : ""}</div>
+    <div data-pel>${ed.map(l => { const it = itOf(l); return `<div class="pe-row" data-pe="${l.shopId}"><div class="row" style="gap:8px"><b class="grow">${esc(l.name)}</b><button type="button" class="btn sm ghost danger-t" data-perm>เอาออก</button></div>
+      <div class="pe-g"><input class="input sm num" data-peq inputmode="decimal" value="${esc(l.qty)}">${it && (it.units || []).length ? `<select class="input sm" data-peu>${unitsOf(it).filter(u => u.n).map(u => opt(u.n, u.n + (u.f !== 1 ? ` (${fmtQ(u.f)} ${it.unit})` : ""), u.n === l.unit)).join("")}</select>` : `<input class="input sm" data-peu value="${esc(l.unit)}" ${it ? "readonly" : ""} style="max-width:90px">`}
+        <span class="combo pe-party"><input class="input sm" data-pep value="${esc(l.party || "")}" placeholder="🏪 ผู้ค้า (ไม่บังคับ)" autocomplete="off"></span>
+        <input class="input sm" data-pen value="${esc(l.note || "")}" placeholder="หมายเหตุ"></div></div>`; }).join("")}</div>
+    ${ro.length ? `<div class="small muted" style="margin-top:10px">ซื้อแล้ว (แก้ที่นี่ไม่ได้): ${ro.map(l => esc(l.name) + " " + fmtQ(l.qty) + " " + esc(l.unit)).join(" · ")}</div>` : ""}
+    <label class="field" style="margin-top:12px"><span>หมายเหตุใบสั่งซื้อ</span><input class="input" data-pnote value="${esc(p.note || "")}"></label>`,
+    foot: `<button class="btn" data-close>ยกเลิก</button><button class="btn primary" data-pesave>${icon("check")} บันทึกการแก้ไข</button>` });
+  $$("[data-pe]", m.el).forEach(r => { const id = r.dataset.pe, x = st[id];
+    $("[data-peq]", r).oninput = e => { x.qty = e.target.value; }; const u = $("[data-peu]", r); u.onchange = u.oninput = e => { x.unit = e.target.value; };
+    const pp = $("[data-pep]", r); pp.oninput = () => { x.party = pp.value; }; comboBox(pp, () => (d.suppliers || []).map(n => ({ name: n })), o => { x.party = o.name; });
+    $("[data-pen]", r).oninput = e => { x.note = e.target.value; };
+    $("[data-perm]", r).onclick = e => { x.remove = !x.remove; r.classList.toggle("rm", x.remove); e.target.textContent = x.remove ? "เอากลับมา" : "เอาออก"; }; });
+  $("[data-pesave]", m.el).onclick = e => withBtn(e.currentTarget, async () => {
+    const lines = Object.entries(st).map(([shopId, x]) => ({ shopId, qty: num(x.qty), unit: x.unit, party: x.party.trim(), note: x.note.trim(), remove: x.remove }));
+    const bad1 = lines.find(l => !l.remove && !(l.qty > 0)); if (bad1) throw new Error("ใส่จำนวนให้ครบทุกรายการ");
+    if (lines.every(l => l.remove) && !ro.length && !await confirmBox("เอาออกทุกรายการ = ยกเลิกใบสั่งซื้อนี้ทั้งใบ?", { danger: true, okText: "ยืนยัน" })) return;
+    const r = await bapi("PUT", "/shopping/po/" + p.id, { lines, note: $("[data-pnote]", m.el).value });
+    toast(r.status === "cancelled" ? "ยกเลิกใบสั่งซื้อแล้ว (เอาออกทุกรายการ)" : "บันทึกการแก้ไขแล้ว"); await refreshPending(); m.close(); after(); });
+}
 // ดูใบ PO + ติ๊กของที่ซื้อแล้ว (ผู้อนุมัติ)
 function poModal(p, d, items, boss, after) {
   const rowOf = l => d.items.find(x => x.id === l.shopId) || {};
@@ -1773,9 +1799,14 @@ function poModal(p, d, items, boss, after) {
         ${boss && p.status === "approved" && !b && r.id ? `<button class="btn sm primary" data-pobuy="${r.id}">ซื้อแล้ว</button><button class="btn sm ghost danger-t" data-pocl="${r.id}">ยกเลิก</button>` : ""}</div>`; }).join("")}</div>
     ${p.total ? `<div class="cf-total">ประมาณการรวม <b>${baht(p.total)}</b></div>` : ""}
     <div class="section-t" style="margin:14px 0 6px">รูปประกอบ</div><div data-pophotos><div class="muted small">กำลังโหลด…</div></div>`,
-    foot: `<button class="btn" data-close>ปิด</button>${boss && p.status === "approved" && p.lines.some(l => l.st !== "no" && (rowOf(l).status === "open")) ? `<button class="btn" data-recv>${icon("check")} บันทึกการซื้อ (จำนวน/ราคา)</button>` : ""}${new Set(p.lines.map(l => l.party || "")).size > 1 ? `<button class="btn" data-print2>${icon("print")} แยกใบตามผู้ค้า</button>` : ""}<button class="btn primary" data-print>${icon("print")} พิมพ์ PO</button>` });
+    foot: `<button class="btn" data-close>ปิด</button>${boss && p.status === "approved" && p.lines.some(l => l.st !== "no" && (rowOf(l).status === "open")) ? `<button class="btn" data-recv>${icon("check")} บันทึกการซื้อ (จำนวน/ราคา)</button>` : ""}${(() => { const openL = p.lines.filter(l => l.st !== "no" && rowOf(l).status === "open"), anyB = p.lines.some(l => rowOf(l).status === "bought");
+      const canEd = ["pending", "approved"].includes(p.status) && openL.length && (boss || (p.status === "pending" && p.createdBy === S.binfo.me.name));
+      return (canEd ? `<button class="btn" data-poedit>✏️ แก้ไข</button>` : "") + (boss && p.status === "approved" && !anyB ? `<button class="btn" data-pounap>↩️ ถอยกลับเป็นรออนุมัติ</button>` : ""); })()}${new Set(p.lines.map(l => l.party || "")).size > 1 ? `<button class="btn" data-print2>${icon("print")} แยกใบตามผู้ค้า</button>` : ""}<button class="btn primary" data-print>${icon("print")} พิมพ์ PO</button>` });
   $("[data-print]", m.el).onclick = () => printPO(p, true);
   const p2 = $("[data-print2]", m.el); if (p2) p2.onclick = () => printPO(p, true, true);
+  const pe = $("[data-poedit]", m.el); if (pe) pe.onclick = () => { m.close(); poEditModal(p, d, items, after); };
+  const pu = $("[data-pounap]", m.el); if (pu) pu.onclick = async () => { if (!await confirmBox(`ถอยกลับ ${p.poNo} เป็น “รออนุมัติ”?\nใช้กรณีอนุมัติผิด · ต้องอนุมัติใหม่อีกครั้ง`, { okText: "ถอยกลับ" })) return;
+    try { await bapi("POST", "/shopping/po/" + p.id + "/unapprove"); toast("ถอยกลับเป็นรออนุมัติแล้ว"); await refreshPending(); m.close(); after(); } catch (e) { toast(e.message, "bad"); } };
   const rv = $("[data-recv]", m.el); if (rv) rv.onclick = () => { m.close(); receiveModal(p.id, after); };
   $$("[data-pocl]", m.el).forEach(b => { b.onclick = () => { m.close(); poCancel(p, [b.dataset.pocl], after); }; });
   const loadPh = async () => { try { const f = (await bapi("GET", "/shopping/files?poId=" + p.id)).files; const box = $("[data-pophotos]", m.el); if (!box) return; const pp = { ...p, files: f }; box.innerHTML = poPhotosHtml(pp); bindPoPhotos(box, [pp], loadPh); } catch (e) {} };

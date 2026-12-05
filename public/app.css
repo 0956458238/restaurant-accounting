@@ -1060,3 +1060,7 @@ input[data-dv], select[data-dv] { background: #eef1f5 !important; color: #5b6578
 .sh-pl { font-size: 12.5px; color: var(--text-2); white-space: nowrap; }
 .cf-sup { margin: 10px 0 4px; padding: 6px 10px; background: var(--surface-2); border-radius: 8px; font-weight: 600; }
 .ss-tbl .ss-g td { background: var(--surface-2); font-weight: 600; } .ss-st { color: var(--warn); }
+/* v4.0.14 แก้ไขใบสั่งซื้อ */
+.pe-row { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; } .pe-row.rm { opacity: .45; background: var(--surface-2); } .pe-row.rm b { text-decoration: line-through; }
+.pe-g { display: grid; grid-template-columns: 90px 120px 1fr 1fr; gap: 6px; margin-top: 6px; } .pe-party input { width: 100%; }
+@media (max-width: 600px) { .pe-g { grid-template-columns: 1fr 1fr; } }
