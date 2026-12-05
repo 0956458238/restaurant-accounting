@@ -889,6 +889,7 @@ async function openDoc(type, id, onSaved, prefill) {
     <div class="row" style="margin-top:18px"><div class="section-t grow" style="margin:0">รายการ</div>${ro ? "" : `<button type="button" class="btn sm ghost" data-addcat>${icon("plus")} เพิ่มหมวดใหม่</button>`}</div>
     <div class="tbl-wrap"><table class="doc-lines"><thead><tr><th>#</th><th>รายละเอียด</th><th style="width:190px">หมวด</th><th class="num">จำนวน</th><th>หน่วย</th><th class="num">ราคา/หน่วย</th><th class="num">จำนวนเงิน</th><th></th></tr></thead><tbody data-lines>${d.items.map(lineRow).join("")}</tbody></table></div>
     ${ro ? "" : `<button class="btn sm" style="margin-top:10px" data-addline>${icon("plus")} เพิ่มรายการ</button>`}${!ro && type !== "income" && canView("stock") ? ` <button class="btn sm" style="margin-top:10px" data-pullshop>📦 ดึงรายการที่ซื้อ (รอลงบัญชี)</button>` : ""}
+    ${!id && type !== "income" ? `<div data-recvreg style="margin-top:12px"></div>` : ""}
     ${d.items.some(i => i.shopId) ? `<div class="small muted" style="margin-top:6px">📦 มีรายการจากใบขอซื้อ ${d.items.filter(i => i.shopId).length} รายการ — รูปที่แนบไว้ตอนขอซื้อ/ตอนซื้อจะถูกแนบในเอกสารนี้อัตโนมัติเมื่อบันทึก</div>` : ""}
     <datalist id="units-dl">${listNames("unit").map(n => opt(n)).join("")}</datalist><datalist id="vendor-dl">${[...new Set(partnerNames(type).concat(type === "income" ? [] : listNames("vendor")))].map(n => opt(n)).join("")}</datalist>
     <div class="doc-sum"><div class="stack">
@@ -924,8 +925,12 @@ async function openDoc(type, id, onSaved, prefill) {
   const pc = $("[data-plancancel]", el); if (pc) pc.onclick = () => cancelPlan(d.planId, () => { m.close(); onSaved && onSaved(); });
   if (id && d.source === "installment" && d.planId) { const hb = document.createElement("div"); $(".modal-b", el).prepend(hb);
     const drawPS = async () => { let p; try { p = (await bapi("GET", "/card-plans/" + d.planId)).plan; } catch (e) { return; }
-      hb.innerHTML = planStockBox(p.stock || []); bindPlanStock(hb, d.planId, p.stock || [], drawPS); };
+      hb.innerHTML = planStockBox(p.stock || []); bindPlanStock(hb, { planId: d.planId }, p.stock || [], drawPS); };
     drawPS(); }
+  else if (id && (d.stockLines || []).length) { const hb = document.createElement("div"); $(".modal-b", el).prepend(hb);
+    const drawRS = async fresh => { if (fresh) { try { d.stockLines = (await bapi("GET", "/records/" + id)).record.stockLines || []; } catch (e) { return; } }
+      hb.innerHTML = planStockBox(d.stockLines); bindPlanStock(hb, { recordId: id }, d.stockLines, () => { drawRS(true); onSaved && onSaved(); }); };
+    drawRS(false); }
   const recalc = () => { if ($("[data-instinfo]", el)) setTimeout(() => { try { instInfo(); recvBox(); } catch (e) {} }); const t = calcDoc(d); $("[data-sub]", el).textContent = fmt(t.subtotal); $("[data-disc]", el).textContent = "-" + fmt(t.discount); $("[data-vat]", el).textContent = fmt(t.vat); $("[data-total]", el).textContent = baht(t.total);
     $$("tr[data-i]", el).forEach(tr => { const it = d.items[+tr.dataset.i]; $("[data-amt]", tr).textContent = fmt(num(it.qty) * num(it.price)); }); };
   let fmTouched = !!pf;
@@ -960,15 +965,19 @@ async function openDoc(type, id, onSaved, prefill) {
   };
   // v4.0.8 ผ่อนบัตร + ผูกสต็อก: เลือกว่ารับสินค้าแล้วหรือยัง (ยังไม่รับ = ต้องกดยืนยันรับทีหลัง ระบบจึงเอาเข้าสต็อก)
   d.recv = d.recv || (pf && pf.received ? "now" : "later"); d.recvDate = d.recvDate || (pf && pf.receivedDate) || d.date || today();
-  const recvBox = () => { const bx = $("[data-instrecv]", el); if (!bx) return; const n = d.items.filter(i => i.stockItemId).length;
-    if (!n) { bx.innerHTML = ""; return; }
+  d.recvR = d.recvR || "now"; d.recvDateR = d.recvDateR || "";
+  const isMulti = () => !id && !d.unpaid && (d.months === "n" || d.months > 1) && isCreditChannel(d.paymentChannel);
+  const recvBox = () => { const bi = $("[data-instrecv]", el), br = $("[data-recvreg]", el), n = d.items.filter(i => i.stockItemId).length, multi = isMulti();
+    if (bi) bi.innerHTML = ""; if (br) br.innerHTML = "";
+    const bx = multi ? bi : br; if (!bx || !n || ro) return;
+    const k = multi ? "recv" : "recvR", dk = multi ? "recvDate" : "recvDateR", rd0 = d[dk] || d.date || today();
     bx.innerHTML = `<div class="recv-box"><b>📦 สินค้าที่ผูกสต็อก ${n} รายการ — ได้รับสินค้าแล้วหรือยัง?</b>
-      <div class="inst-choice" style="margin-top:8px" data-recvmode><button type="button" data-v="later" class="${d.recv === "later" ? "on" : ""}"><b>ยังไม่ได้รับ</b><span>ยังไม่เข้าสต็อก · กด “ยืนยันรับสินค้า” เมื่อของมาถึง (ที่หน้าสต็อก หรือในเอกสารงวดผ่อน)</span></button>
-        <button type="button" data-v="now" class="${d.recv === "now" ? "on" : ""}"><b>ได้รับสินค้าแล้ว</b><span>เข้าสต็อกเต็มจำนวนทันที</span></button></div>
-      ${d.recv === "now" ? `<label class="field" style="margin-top:8px;max-width:220px"><span>วันที่รับสินค้า</span><input type="date" class="input" data-recvdate value="${esc(d.recvDate)}" max="${today()}"></label>` : ""}
-      <div class="small muted" style="margin-top:6px">ของเข้าสต็อกเต็มมูลค่า (ไม่แบ่งตามงวด) · ค่าใช้จ่ายยังลงเป็นรายเดือนตามงวดผ่อน</div></div>`;
-    $$("[data-recvmode] button", bx).forEach(b => { b.onclick = () => { d.recv = b.dataset.v; recvBox(); }; });
-    const rd = $("[data-recvdate]", bx); if (rd) rd.onchange = () => { d.recvDate = rd.value; }; };
+      <div class="inst-choice" style="margin-top:8px" data-recvmode><button type="button" data-v="now" class="${d[k] === "now" ? "on" : ""}"><b>ได้รับสินค้าแล้ว</b><span>เข้าสต็อกทันทีเมื่อบันทึก</span></button>
+        <button type="button" data-v="later" class="${d[k] === "later" ? "on" : ""}"><b>ยังไม่ได้รับ</b><span>ยังไม่เข้าสต็อก · กด “ยืนยันรับสินค้า” เมื่อของมาถึง (ที่หน้าสต็อก หรือในเอกสารนี้)</span></button></div>
+      ${d[k] === "now" ? `<label class="field" style="margin-top:8px;max-width:220px"><span>วันที่รับสินค้า</span><input type="date" class="input" data-recvdate value="${esc(rd0)}" min="${esc(d.date || "")}" max="${today()}"></label>` : ""}
+      ${multi ? `<div class="small muted" style="margin-top:6px">ของเข้าสต็อกเต็มมูลค่า (ไม่แบ่งตามงวด) · ค่าใช้จ่ายยังลงเป็นรายเดือนตามงวดผ่อน</div>` : ""}</div>`;
+    $$("[data-recvmode] button", bx).forEach(b => { b.onclick = () => { d[k] = b.dataset.v; recvBox(); }; });
+    const rd = $("[data-recvdate]", bx); if (rd) rd.onchange = () => { d[dk] = rd.value; }; };
   const dueToggle = () => {
     const show = d.unpaid || isCreditChannel(d.paymentChannel);
     if (!d.unpaid && cardOf(d.paymentChannel) && !id && !ro) { d.dueDate = cardDueFor(d.date || today(), cardOf(d.paymentChannel).cutDay, cardOf(d.paymentChannel).dueDay); $("[name=dueDate]", el).value = d.dueDate; }
@@ -1078,10 +1087,13 @@ async function openDoc(type, id, onSaved, prefill) {
     }
     if (needDue && !d.dueDate) throw new Error("กรุณาระบุวันครบกำหนด" + W.settle);
     if (!needDue && !d.paymentChannel) throw new Error("กรุณาเลือก" + W.ch + " หรือกด “" + W.unpaid + "”");
+    if (!id && payload.items.some(i => i.stockItemId)) { const rdt = d.recvDateR || d.date || today();
+      if (d.recvR === "now" && (rdt > today() || (d.date && rdt < d.date))) throw new Error("วันที่รับสินค้าต้องไม่ก่อนวันที่เอกสาร และไม่เกินวันนี้");
+      payload.stockRecv = d.recvR === "later" ? "await" : "done"; payload.stockRecvDate = rdt; }
     const r = id ? await bapi("PUT", "/records/" + id, payload) : await bapi("POST", "/records", payload);
     for (const f of pending) await bapi("POST", "/records/" + r.record.id + "/files", { filename: f.filename, mime: f.mime, data: f.data });
     if (payload.items.some(i => i.stockItemId) || id) S.stockItems = null;
-    toast((id ? "บันทึกการแก้ไข " : "บันทึกเอกสาร ") + r.record.docNo + " แล้ว"); m.close(); onSaved && onSaved();
+    toast((id ? "บันทึกการแก้ไข " : "บันทึกเอกสาร ") + r.record.docNo + " แล้ว" + (payload.stockRecv === "await" ? " · 📦 รอยืนยันรับสินค้า" : "")); m.close(); onSaved && onSaved();
   }).catch(() => {});
   const del = $("[data-del]", el);
   if (del) del.onclick = async () => { if (!await confirmBox(`ลบเอกสาร ${d.docNo} ยอด ${baht(d.total)}?\nไฟล์แนบและรายการสต็อกที่ผูกไว้จะถูกลบด้วย`, { danger: true, okText: "ลบเอกสาร" })) return;
@@ -3448,15 +3460,15 @@ function planStockBox(st) {
     <div class="row wrap" style="margin-top:8px;gap:8px">${wait.length && canEdit("stock") ? `<button class="btn primary" data-recvgo>✅ ยืนยันรับสินค้าแล้ว</button>` : wait.length ? `<span class="small muted">ผู้ที่มีสิทธิ์แก้ไขสต็อกเป็นคนกดยืนยันรับ</span>` : ""}
       ${got.length && approver("stock") ? `<button class="btn sm ghost" data-recvundo>ยกเลิกการรับสินค้า</button>` : ""}</div></div>`;
 }
-function bindPlanStock(box, planId, st, after) {
-  const g = $("[data-recvgo]", box); if (g) g.onclick = () => receiveModal([{ planId, lines: st.filter(x => x.status === "await") }], after);
+function bindPlanStock(box, ref, st, after) {
+  const g = $("[data-recvgo]", box); if (g) g.onclick = () => receiveModal([{ ...ref, lines: st.filter(x => x.status === "await") }], after);
   const u = $("[data-recvundo]", box); if (u) u.onclick = async () => { if (!await confirmBox("ยกเลิกการรับสินค้า?\nสินค้าจะออกจากสต็อก และกลับเป็น “รอรับสินค้า”", { danger: true, okText: "ยกเลิกการรับ" })) return;
-    try { await bapi("POST", "/stock/receive/undo", { planId }); S.stockItems = null; toast("ยกเลิกการรับสินค้าแล้ว"); after(); } catch (e) { toast(e.message, "bad"); } };
+    try { await bapi("POST", "/stock/receive/undo", ref); S.stockItems = null; toast("ยกเลิกการรับสินค้าแล้ว"); after(); } catch (e) { toast(e.message, "bad"); } };
 }
 function receiveModal(groups, after) {
   const sel = {}; groups.forEach(g => g.lines.forEach(l => { sel[l.id] = true; }));
   const m = openModal({ title: "✅ ยืนยันรับสินค้า", body: `<div class="info-box" style="margin-bottom:12px">ติ๊กรายการที่ได้รับของจริงแล้ว · ระบบจะเอาเข้าสต็อกตามวันที่รับ (รายการที่ไม่ติ๊กจะรอรับต่อ)</div>
-    ${groups.map(g => `<div class="recv-grp">${g.card || g.description ? `<div class="bold">${esc(g.description || "ซื้อผ่อนบัตร")}</div><div class="small muted" style="margin-bottom:6px">${[g.card ? "ผ่อนบัตร " + esc(g.card) : "", g.party ? esc(g.party) : "", g.date ? "ซื้อ " + thDate(g.date, true) : "", g.months ? g.months + " งวด" : ""].filter(Boolean).join(" · ")}</div>` : ""}
+    ${groups.map(g => `<div class="recv-grp">${g.card || g.description || g.docNo ? `<div class="bold">${esc(g.description || (g.docNo ? "เอกสาร " + g.docNo : "ซื้อผ่อนบัตร"))}</div><div class="small muted" style="margin-bottom:6px">${[g.docNo && g.description ? esc(g.docNo) : "", g.card ? "ผ่อนบัตร " + esc(g.card) : "", g.party ? esc(g.party) : "", g.date ? (g.docNo ? "วันที่ " : "ซื้อ ") + thDate(g.date, true) : "", g.months ? g.months + " งวด" : ""].filter(Boolean).join(" · ")}</div>` : ""}
       ${g.lines.map(l => `<label class="recv-row"><input type="checkbox" data-rl="${l.id}" checked><span class="grow">${esc(l.name)}</span><span>${recvLineQty(l)}</span></label>`).join("")}</div>`).join("")}
     <label class="field" style="margin-top:12px;max-width:220px"><span>วันที่รับสินค้า</span><input type="date" class="input" data-rdate value="${today()}" max="${today()}"></label>
     ${approver("stock") ? "" : `<div class="small muted" style="margin-top:6px">หลังยืนยัน รายการจะ “รออนุมัติ” จากผู้จัดการก่อนเข้าสต็อก</div>`}`,
