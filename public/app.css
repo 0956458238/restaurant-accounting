@@ -1020,3 +1020,28 @@ input[data-dv], select[data-dv] { background: #eef1f5 !important; color: #5b6578
 .pfo-acts { grid-template-columns: minmax(0, 1fr); } .pfo-acts .big { min-width: 0; white-space: normal; text-align: center; }
 .pfo-acts .big[disabled] { opacity: .5; }
 .modal-bg:has(.pfo-thumbs) { max-width: 100vw; } .modal:has(.pfo-thumbs) { max-width: 100%; min-width: 0; } .modal:has(.pfo-thumbs) .modal-b { min-width: 0; }
+/* v4.0.7 สต็อกแต่ละสาขา (ภาพรวมทุกสาขา) */
+.os-kpis { padding: 0 14px 12px; margin: 0; } .os-kpis .kpi { border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; }
+.os-row { cursor: pointer; } .os-row:hover td { background: var(--surface-2); }
+.os-det > td { background: var(--surface-2); padding: 12px 14px !important; }
+.os-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+.os-grid h4 { margin: 0 0 6px; font-size: 13.5px; } .os-sub { background: var(--surface); border-radius: 8px; font-size: 13px; } .os-sub td { padding: 5px 8px; }
+.os-h { flex-wrap: wrap; gap: 2px 12px; } .os-h h3 { flex: 1 1 auto; min-width: 140px; } .os-h .muted { flex: 0 1 auto; }
+.os-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+.os-mob { display: none; }
+@media (max-width: 760px) {
+  .os-desk { display: none; } .os-mob { display: grid; gap: 10px; padding: 0 12px 4px; }
+  .os-kpis { grid-template-columns: 1fr 1fr; gap: 8px; padding: 0 12px 12px; } .os-kpis .kpi { padding: 8px 10px; } .os-kpis .val { font-size: 18px; } .os-kpis .sub { font-size: 11.5px; }
+  .os-h .muted { flex-basis: 100%; }
+  .os-card { border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; }
+  .os-ch { cursor: pointer; } .os-mg { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; margin-top: 10px; font-size: 14px; }
+  .os-mg small { display: block; color: var(--muted); font-size: 11.5px; }
+  .os-mdet { margin: 10px -12px -10px; padding: 10px 12px; background: var(--surface-2); border-radius: 0 0 12px 12px; } .os-mdet .os-grid { grid-template-columns: 1fr; }
+}
+/* v4.0.8 รับสินค้า (ผ่อนบัตร + สต็อก) */
+.recv-box { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; background: var(--surface); }
+.recv-box.wait { border-color: var(--warn); background: var(--warn-bg); } .recv-box.done { background: var(--surface-2); }
+.recv-lines { margin-top: 8px; display: grid; gap: 4px; } .recv-l { display: flex; gap: 10px; align-items: center; font-size: 13.5px; padding: 4px 0; border-top: 1px dashed var(--border); flex-wrap: wrap; }
+.recv-banner { display: flex; gap: 12px; align-items: center; padding: 10px 14px; margin: 10px 0 12px; border: 1px solid var(--warn); background: var(--warn-bg); border-radius: 12px; flex-wrap: wrap; }
+.recv-grp { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; }
+.recv-row { display: flex; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px dashed var(--border); cursor: pointer; } .recv-row input { width: 20px; height: 20px; }

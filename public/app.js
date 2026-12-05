@@ -883,7 +883,7 @@ async function openDoc(type, id, onSaved, prefill) {
         <label class="field"><span>จ่ายทุกวันที่ของเดือน <em>*</em></span><input class="input num" name="payDay" inputmode="numeric" placeholder="1-31"></label>
         <label class="field"><span>เริ่มงวดแรกเดือน</span><input type="month" class="input" name="firstMonth"></label>
         <label class="field"><span>ดอกเบี้ย/ค่าธรรมเนียมรวม</span><input class="input num" name="interest" inputmode="decimal" placeholder="0 = ผ่อน 0%"></label></div>
-        <div data-sched style="margin-top:12px"></div></div>
+        <div data-sched style="margin-top:12px"></div><div data-instrecv style="margin-top:12px"></div></div>
       <div class="small muted" data-instinfo style="margin-top:8px"></div></div>` : ""}
     <label class="field" style="margin-top:14px"><span>คำอธิบาย (ไม่ใส่ก็ได้ ระบบใช้ชื่อรายการแทน)</span><input class="input" name="description" value="${esc(d.description)}" ${ro ? "readonly" : ""}></label>
     <div class="row" style="margin-top:18px"><div class="section-t grow" style="margin:0">รายการ</div>${ro ? "" : `<button type="button" class="btn sm ghost" data-addcat>${icon("plus")} เพิ่มหมวดใหม่</button>`}</div>
@@ -922,7 +922,11 @@ async function openDoc(type, id, onSaved, prefill) {
   const el = m.el;
   const pe = $("[data-planedit]", el); if (pe) pe.onclick = () => editPlan(d.planId, () => { m.close(); onSaved && onSaved(); }, () => m.close());
   const pc = $("[data-plancancel]", el); if (pc) pc.onclick = () => cancelPlan(d.planId, () => { m.close(); onSaved && onSaved(); });
-  const recalc = () => { if ($("[data-instinfo]", el)) setTimeout(() => { try { instInfo(); } catch (e) {} }); const t = calcDoc(d); $("[data-sub]", el).textContent = fmt(t.subtotal); $("[data-disc]", el).textContent = "-" + fmt(t.discount); $("[data-vat]", el).textContent = fmt(t.vat); $("[data-total]", el).textContent = baht(t.total);
+  if (id && d.source === "installment" && d.planId) { const hb = document.createElement("div"); $(".modal-b", el).prepend(hb);
+    const drawPS = async () => { let p; try { p = (await bapi("GET", "/card-plans/" + d.planId)).plan; } catch (e) { return; }
+      hb.innerHTML = planStockBox(p.stock || []); bindPlanStock(hb, d.planId, p.stock || [], drawPS); };
+    drawPS(); }
+  const recalc = () => { if ($("[data-instinfo]", el)) setTimeout(() => { try { instInfo(); recvBox(); } catch (e) {} }); const t = calcDoc(d); $("[data-sub]", el).textContent = fmt(t.subtotal); $("[data-disc]", el).textContent = "-" + fmt(t.discount); $("[data-vat]", el).textContent = fmt(t.vat); $("[data-total]", el).textContent = baht(t.total);
     $$("tr[data-i]", el).forEach(tr => { const it = d.items[+tr.dataset.i]; $("[data-amt]", tr).textContent = fmt(num(it.qty) * num(it.price)); }); };
   let fmTouched = !!pf;
   if (pf) { const set = (n, v) => { const i = $(`[name=${n}]`, el); if (i && v != null && v !== "") i.value = v; };
@@ -954,6 +958,17 @@ async function openDoc(type, id, onSaved, prefill) {
       <div class="sched-r total"><span>รวม</span><span></span><b class="num">${fmt(t + it)}</b></div></div>`;
     $("[data-instinfo]", el).innerHTML = `${icon("info", "").replace("<svg", '<svg style="width:13px;height:13px;vertical-align:-2px"')} ค่าใช้จ่ายจะลงเดือนละงวดตามวันที่จ่ายในตารางนี้ — <b>ไม่</b>ลงเต็มจำนวนในวันที่คีย์ (${thDate(d.date || today())}) · แต่ละงวดจะขึ้นในบิลบัตรและแจ้งเตือนก่อนครบกำหนด 7 วัน`;
   };
+  // v4.0.8 ผ่อนบัตร + ผูกสต็อก: เลือกว่ารับสินค้าแล้วหรือยัง (ยังไม่รับ = ต้องกดยืนยันรับทีหลัง ระบบจึงเอาเข้าสต็อก)
+  d.recv = d.recv || (pf && pf.received ? "now" : "later"); d.recvDate = d.recvDate || (pf && pf.receivedDate) || d.date || today();
+  const recvBox = () => { const bx = $("[data-instrecv]", el); if (!bx) return; const n = d.items.filter(i => i.stockItemId).length;
+    if (!n) { bx.innerHTML = ""; return; }
+    bx.innerHTML = `<div class="recv-box"><b>📦 สินค้าที่ผูกสต็อก ${n} รายการ — ได้รับสินค้าแล้วหรือยัง?</b>
+      <div class="inst-choice" style="margin-top:8px" data-recvmode><button type="button" data-v="later" class="${d.recv === "later" ? "on" : ""}"><b>ยังไม่ได้รับ</b><span>ยังไม่เข้าสต็อก · กด “ยืนยันรับสินค้า” เมื่อของมาถึง (ที่หน้าสต็อก หรือในเอกสารงวดผ่อน)</span></button>
+        <button type="button" data-v="now" class="${d.recv === "now" ? "on" : ""}"><b>ได้รับสินค้าแล้ว</b><span>เข้าสต็อกเต็มจำนวนทันที</span></button></div>
+      ${d.recv === "now" ? `<label class="field" style="margin-top:8px;max-width:220px"><span>วันที่รับสินค้า</span><input type="date" class="input" data-recvdate value="${esc(d.recvDate)}" max="${today()}"></label>` : ""}
+      <div class="small muted" style="margin-top:6px">ของเข้าสต็อกเต็มมูลค่า (ไม่แบ่งตามงวด) · ค่าใช้จ่ายยังลงเป็นรายเดือนตามงวดผ่อน</div></div>`;
+    $$("[data-recvmode] button", bx).forEach(b => { b.onclick = () => { d.recv = b.dataset.v; recvBox(); }; });
+    const rd = $("[data-recvdate]", bx); if (rd) rd.onchange = () => { d.recvDate = rd.value; }; };
   const dueToggle = () => {
     const show = d.unpaid || isCreditChannel(d.paymentChannel);
     if (!d.unpaid && cardOf(d.paymentChannel) && !id && !ro) { d.dueDate = cardDueFor(d.date || today(), cardOf(d.paymentChannel).cutDay, cardOf(d.paymentChannel).dueDay); $("[name=dueDate]", el).value = d.dueDate; }
@@ -968,7 +983,7 @@ async function openDoc(type, id, onSaved, prefill) {
       : id ? `<span class="chip ${d.dueDate && d.dueDate < today() ? "bad" : "warn"}">ยังไม่ชำระ · รอชำระบิล ครบ ${d.dueDate ? thDate(d.dueDate, true) : "-"}</span>`
       : `<span class="chip warn">จ่ายด้วยบัตร · ยังไม่ตัดเงินจริง</span><div class="small muted" style="margin-top:4px">เงินสด/ธนาคารจะถูกตัดตอนกด “ชำระบิล” ในเมนูบัตรเครดิต</div>`;
     $("[data-chlbl]", el).innerHTML = d.unpaid ? (type === "income" ? "จะรับเงินผ่าน (ไม่บังคับ)" : "จะจ่ายผ่าน (ไม่บังคับ)") : W.ch + " <em>*</em>";
-    instInfo();
+    instInfo(); recvBox();
   };
   $$("[data-instmode] button", el).forEach(b => { b.onclick = () => { d.months = b.dataset.v === "n" ? "n" : 1; dueToggle(); }; });
   ["months", "interest", "payDay"].forEach(n => { const i = $(`[name=${n}]`, el); if (i) i.oninput = instInfo; });
@@ -1053,9 +1068,13 @@ async function openDoc(type, id, onSaved, prefill) {
       const months = Math.round(num($("[name=months]", el).value)), payDay = Math.round(num($("[name=payDay]", el).value));
       if (months < 2 || months > 60) throw new Error("จำนวนงวดผ่อนต้องอยู่ระหว่าง 2 - 60");
       if (payDay < 1 || payDay > 31) throw new Error("วันที่จ่ายต้องอยู่ระหว่าง 1 - 31");
-      const r = await bapi("POST", "/card-plans", { ...payload, months, payDay, firstMonth: $("[name=firstMonth]", el).value, interest: num($("[name=interest]", el).value) });
+      const hasStk = payload.items.some(i => i.stockItemId);
+      if (hasStk && d.recv === "now" && (!d.recvDate || d.recvDate > today())) throw new Error("วันที่รับสินค้าไม่ถูกต้อง");
+      const r = await bapi("POST", "/card-plans", { ...payload, months, payDay, firstMonth: $("[name=firstMonth]", el).value, interest: num($("[name=interest]", el).value),
+        received: hasStk && d.recv === "now", receivedDate: d.recvDate, replacePlanId: prefill && prefill.replacePlanId || "" });
+      if (hasStk) S.stockItems = null;
       if (prefill && prefill.replacePlanId) { try { await bapi("DELETE", "/card-plans/" + prefill.replacePlanId); } catch (e) { toast("บันทึกแผนใหม่แล้ว แต่ลบแผนเดิมไม่สำเร็จ: " + e.message + " — ยกเลิกแผนเดิมที่เมนูบัตรเครดิต", "bad"); } }
-      toast(`${prefill ? "แก้ไขแผนผ่อนแล้ว" : "บันทึกผ่อน " + months + " งวดแล้ว"} · เดือนละ ${baht(r.perMonth)} · งวดแรก ${thDate(r.firstDue)}`); m.close(); onSaved && onSaved(); return;
+      toast(`${prefill ? "แก้ไขแผนผ่อนแล้ว" : "บันทึกผ่อน " + months + " งวดแล้ว"} · เดือนละ ${baht(r.perMonth)} · งวดแรก ${thDate(r.firstDue)}${r.stock && r.stock.lines ? (r.stock.received ? " · เข้าสต็อกแล้ว" : " · 📦 รอยืนยันรับสินค้า") : ""}`); m.close(); onSaved && onSaved(); return;
     }
     if (needDue && !d.dueDate) throw new Error("กรุณาระบุวันครบกำหนด" + W.settle);
     if (!needDue && !d.paymentChannel) throw new Error("กรุณาเลือก" + W.ch + " หรือกด “" + W.unpaid + "”");
@@ -2254,14 +2273,15 @@ function bindCatPicker(root) {
   nw.oninput = () => { if (nw.value.trim()) { $$("[data-cv]", box).forEach(x => x.classList.remove("on")); hid.value = nw.value.trim(); } };
 }
 
-const MSTATUS = { pending: ["รออนุมัติ", "warn"], approved: ["อนุมัติแล้ว", "good"], rejected: ["ไม่อนุมัติ", "bad"] };
+const MSTATUS = { pending: ["รออนุมัติ", "warn"], approved: ["อนุมัติแล้ว", "good"], rejected: ["ไม่อนุมัติ", "bad"], await: ["รอรับสินค้า", "warn"] };
 BRANCH_PAGES.stock = { title: () => "สต็อกสินค้า", state: { tab: "quick", q: "", cat: "", low: false, kind: "", mstatus: "", qcat: "", qq: "", cart: {} }, async render(c) {
   const st = this.state, self = this;
   const ed = canEdit("stock"), boss = approver("stock");
   if (!boss && (st.tab === "items" || st.tab === "moves" || st.tab === "cnt")) st.tab = "quick";
   c.innerHTML = `<div class="page-head stock-head"><div class="grow"><h2>สต็อกสินค้า / วัตถุดิบ</h2><div class="muted small hide-m">ต้นทุนคิดแบบ FIFO (เข้าก่อน-ออกก่อน) · ซื้อผ่านเอกสารรายจ่ายที่ “ผูกสต็อก” จะรับเข้าสต็อกให้อัตโนมัติ</div></div><button class="btn sm" data-paperform>${icon("print")} ฟอร์มกระดาษ</button></div>
-    <div class="tabs"><button data-tab="quick" class="${st.tab === "quick" ? "on" : ""}">${ed ? (boss ? "เบิก / รับเข้า" : "เบิกของ") : "สินค้า"}</button><button data-tab="shop" class="${st.tab === "shop" ? "on" : ""}">${icon("check", "").replace("<svg", '<svg style="width:14px;height:14px;vertical-align:-2px"')} รายการที่จะซื้อ</button><button data-tab="usage" class="${st.tab === "usage" ? "on" : ""}">สรุปเบิกรายวัน</button>${boss ? `<button data-tab="items" class="${st.tab === "items" ? "on" : ""}">ตารางคงเหลือ</button><button data-tab="moves" class="${st.tab === "moves" ? "on" : ""}">ประวัติความเคลื่อนไหว</button><button data-tab="cnt" class="${st.tab === "cnt" ? "on" : ""}">ผลตรวจนับ</button>` : ""}</div><div data-body></div>`;
+    <div class="tabs"><button data-tab="quick" class="${st.tab === "quick" ? "on" : ""}">${ed ? (boss ? "เบิก / รับเข้า" : "เบิกของ") : "สินค้า"}</button><button data-tab="shop" class="${st.tab === "shop" ? "on" : ""}">${icon("check", "").replace("<svg", '<svg style="width:14px;height:14px;vertical-align:-2px"')} รายการที่จะซื้อ</button><button data-tab="usage" class="${st.tab === "usage" ? "on" : ""}">สรุปเบิกรายวัน</button>${boss ? `<button data-tab="items" class="${st.tab === "items" ? "on" : ""}">ตารางคงเหลือ</button><button data-tab="moves" class="${st.tab === "moves" ? "on" : ""}">ประวัติความเคลื่อนไหว</button><button data-tab="cnt" class="${st.tab === "cnt" ? "on" : ""}">ผลตรวจนับ</button>` : ""}</div><div data-recvban></div><div data-body></div>`;
   $$("[data-tab]", c).forEach(b => { b.onclick = () => { st.tab = b.dataset.tab; self.render(c); }; }); { const pfb = $("[data-paperform]", c); if (pfb) pfb.onclick = () => paperFormModal(); }
+  stockAwaitBanner($("[data-recvban]", c), () => self.render(c));
   if (st.tab === "quick") return stockQuick(c, st, self);
   if (st.tab === "shop") return stockShop(c, st, self);
   if (st.tab === "usage") return stockUsage(c, st, self);
@@ -3233,7 +3253,7 @@ BRANCH_PAGES.statements = { title: () => "งบการเงิน", state: {
     html = `<table class="tbl fs"><tbody>
       ${L("รายได้จากการขาย", null, { bold: true })}${lines(p.sales.lines)}${L("รวมรายได้จากการขาย", p.sales.total, { cls: "subtot" })}
       ${L("ต้นทุนขาย", null, { bold: true })}${p.useInventory ? L("สินค้าคงเหลือต้นงวด", p.cogs.beginInventory, { indent: true }) : ""}
-      ${lines(p.cogs.purchaseLines.map(x => ({ ...x, name: "ซื้อ: " + x.name })))}${p.useInventory && p.cogs.otherIn ? L("สินค้ารับโยกจากสาขาอื่น", p.cogs.otherIn, { indent: true }) : ""}
+      ${lines(p.cogs.purchaseLines.map(x => ({ ...x, name: "ซื้อ: " + x.name })))}${p.useInventory && p.cogs.otherIn ? L("รับโยกจากสาขาอื่น / ปรับของผ่อนบัตร", p.cogs.otherIn, { indent: true }) : ""}
       ${p.useInventory ? L("หัก สินค้าคงเหลือปลายงวด", -p.cogs.endInventory, { indent: true, paren: true }) : ""}${L("รวมต้นทุนขาย", p.cogs.total, { cls: "subtot" })}
       ${L("กำไรขั้นต้น", p.grossProfit, { bold: true, cls: "tot" })}<tr><td class="muted small" style="padding-left:30px">อัตรากำไรขั้นต้น</td><td class="num muted small">${p.grossMargin}%</td></tr>
       ${sec("ค่าใช้จ่ายในการขาย", p.selling)}${sec("ค่าใช้จ่ายพนักงาน", p.staff)}${sec("ค่าใช้จ่ายบริหาร", p.admin)}
@@ -3417,11 +3437,49 @@ BRANCH_PAGES.cards = { title: () => "บัตรเครดิต", state: { o
   $$("[data-cancelplan]", c).forEach(b => { b.onclick = () => cancelPlan(b.dataset.cancelplan, after); });
   $$("[data-editplan]", c).forEach(b => { b.onclick = () => editPlan(b.dataset.editplan, after); });
 } };
+// v4.0.8 สถานะรับสินค้าของแผนผ่อนบัตร
+const recvLineQty = l => l.inQty != null && l.inUnit ? `${fmtQ(l.inQty)} ${esc(l.inUnit)} <span class="muted small">(${fmtQ(l.qty)} ${esc(l.unit)})</span>` : `${fmtQ(l.qty)} ${esc(l.unit)}`;
+function planStockBox(st) {
+  if (!st.length) return "";
+  const wait = st.filter(x => x.status === "await"), got = st.filter(x => x.status !== "await");
+  return `<div class="recv-box ${wait.length ? "wait" : "done"}" style="margin-bottom:14px"><div class="row wrap" style="gap:8px"><b class="grow">📦 สินค้าที่ผูกสต็อก ${st.length} รายการ</b>
+    ${wait.length ? `<span class="chip warn">รอรับสินค้า ${wait.length}</span>` : `<span class="chip good">รับสินค้าแล้ว ${thDate(got[0].date, true)}</span>`}</div>
+    <div class="recv-lines">${st.map(x => `<div class="recv-l"><span class="grow">${esc(x.name)}</span><span>${recvLineQty(x)}</span>${x.amount != null ? `<span class="num muted">${fmt(x.amount)}</span>` : ""}<span class="chip ${x.status === "await" ? "warn" : x.status === "pending" ? "" : x.status === "rejected" ? "bad" : "good"}">${x.status === "await" ? "รอรับ" : x.status === "pending" ? "รอนุมัติ" : x.status === "rejected" ? "ไม่อนุมัติ" : "เข้าสต็อกแล้ว"}</span></div>`).join("")}</div>
+    <div class="row wrap" style="margin-top:8px;gap:8px">${wait.length && canEdit("stock") ? `<button class="btn primary" data-recvgo>✅ ยืนยันรับสินค้าแล้ว</button>` : wait.length ? `<span class="small muted">ผู้ที่มีสิทธิ์แก้ไขสต็อกเป็นคนกดยืนยันรับ</span>` : ""}
+      ${got.length && approver("stock") ? `<button class="btn sm ghost" data-recvundo>ยกเลิกการรับสินค้า</button>` : ""}</div></div>`;
+}
+function bindPlanStock(box, planId, st, after) {
+  const g = $("[data-recvgo]", box); if (g) g.onclick = () => receiveModal([{ planId, lines: st.filter(x => x.status === "await") }], after);
+  const u = $("[data-recvundo]", box); if (u) u.onclick = async () => { if (!await confirmBox("ยกเลิกการรับสินค้า?\nสินค้าจะออกจากสต็อก และกลับเป็น “รอรับสินค้า”", { danger: true, okText: "ยกเลิกการรับ" })) return;
+    try { await bapi("POST", "/stock/receive/undo", { planId }); S.stockItems = null; toast("ยกเลิกการรับสินค้าแล้ว"); after(); } catch (e) { toast(e.message, "bad"); } };
+}
+function receiveModal(groups, after) {
+  const sel = {}; groups.forEach(g => g.lines.forEach(l => { sel[l.id] = true; }));
+  const m = openModal({ title: "✅ ยืนยันรับสินค้า", body: `<div class="info-box" style="margin-bottom:12px">ติ๊กรายการที่ได้รับของจริงแล้ว · ระบบจะเอาเข้าสต็อกตามวันที่รับ (รายการที่ไม่ติ๊กจะรอรับต่อ)</div>
+    ${groups.map(g => `<div class="recv-grp">${g.card || g.description ? `<div class="bold">${esc(g.description || "ซื้อผ่อนบัตร")}</div><div class="small muted" style="margin-bottom:6px">${[g.card ? "ผ่อนบัตร " + esc(g.card) : "", g.party ? esc(g.party) : "", g.date ? "ซื้อ " + thDate(g.date, true) : "", g.months ? g.months + " งวด" : ""].filter(Boolean).join(" · ")}</div>` : ""}
+      ${g.lines.map(l => `<label class="recv-row"><input type="checkbox" data-rl="${l.id}" checked><span class="grow">${esc(l.name)}</span><span>${recvLineQty(l)}</span></label>`).join("")}</div>`).join("")}
+    <label class="field" style="margin-top:12px;max-width:220px"><span>วันที่รับสินค้า</span><input type="date" class="input" data-rdate value="${today()}" max="${today()}"></label>
+    ${approver("stock") ? "" : `<div class="small muted" style="margin-top:6px">หลังยืนยัน รายการจะ “รออนุมัติ” จากผู้จัดการก่อนเข้าสต็อก</div>`}`,
+    foot: `<button class="btn" data-close>ยกเลิก</button><button class="btn primary" data-rok>✅ ยืนยันรับสินค้า</button>` });
+  $$("[data-rl]", m.el).forEach(c => { c.onchange = () => { sel[c.dataset.rl] = c.checked; }; });
+  $("[data-rok]", m.el).onclick = e => withBtn(e.currentTarget, async () => { const ids = Object.keys(sel).filter(k => sel[k]); if (!ids.length) throw new Error("ยังไม่ได้เลือกรายการ");
+    const r = await bapi("POST", "/stock/receive", { ids, date: $("[data-rdate]", m.el).value }); S.stockItems = null;
+    toast(`รับสินค้า ${r.count} รายการแล้ว${r.status === "pending" ? " · รอผู้จัดการอนุมัติ" : " · เข้าสต็อกแล้ว"}`); m.close(); after && after(); });
+}
+async function stockAwaitBanner(box, after) {
+  let r; try { r = await bapi("GET", "/stock/awaiting"); } catch (e) { box.innerHTML = ""; return; }
+  const n = r.groups.reduce((a, g) => a + g.lines.length, 0);
+  if (!n) { box.innerHTML = ""; return; }
+  box.innerHTML = `<div class="recv-banner"><div class="grow"><b>📦 รอรับสินค้า ${n} รายการ</b><div class="small muted">${r.groups.map(g => esc(g.description || g.lines.map(l => l.name).join(", "))).slice(0, 3).join(" · ")}${r.groups.length > 3 ? " …" : ""} — ยังไม่นับเข้าสต็อกจนกว่าจะยืนยันรับ</div></div>
+    ${canEdit("stock") ? `<button class="btn primary sm" data-recvall>✅ ยืนยันรับสินค้า</button>` : ""}</div>`;
+  const b = $("[data-recvall]", box); if (b) b.onclick = () => receiveModal(r.groups, after);
+}
 // แก้ไขแผนผ่อน = เปิดฟอร์มเดิมให้แก้ แล้วบันทึกเป็นแผนใหม่แทนแผนเดิม (ทำได้ถ้ายังไม่ได้ชำระงวดไหน)
 async function editPlan(planId, after, closeCurrent) {
   let p; try { p = (await bapi("GET", "/card-plans/" + planId)).plan; } catch (e) { return toast(e.message, "bad"); }
   if (p.paid) return toast(`แผนนี้ชำระไปแล้ว ${p.paid} งวด แก้ไขไม่ได้ — ใช้ “ยกเลิกแผนผ่อน” (ยกเลิกงวดที่เหลือ) แล้วบันทึกใหม่`, "bad");
   if (closeCurrent) closeCurrent();
+  const got = (p.stock || []).filter(x => x.status !== "await"); if (got.length) { p.form.received = true; p.form.receivedDate = got[0].date; }
   openDoc(p.form.type, null, after, { form: p.form, replacePlanId: planId });
 }
 async function cancelPlan(planId, after) {
@@ -4687,10 +4745,57 @@ ADMIN_PAGES.overview = { title: "ภาพรวมทุกสาขา", async
         <td class="num">${fmt(b.income)}</td><td class="num">${fmt(b.expense)}</td><td class="num bold ${b.net < 0 ? "neg" : ""}">${fmt(b.net)}</td><td class="num">${b.payable ? fmt(b.payable) : "-"}</td><td class="num">${fmt(b.stockValue)}</td><td class="num">${b.employees}</td>
         <td><button class="btn sm" data-open="${b.id}">เปิดบัญชีสาขา →</button></td></tr>`).join("")}</tbody>
       <tfoot><tr><td>รวม</td><td class="num">${fmt(t.income)}</td><td class="num">${fmt(t.expense)}</td><td class="num">${fmt(t.net)}</td><td></td><td class="num">${fmt(t.stockValue)}</td><td class="num">${t.employees}</td><td></td></tr></tfoot></table></div></div>`;
+  if (o.branches.length) { const sb = document.createElement("div"); sb.dataset.ovstock = ""; sb.style.marginTop = "14px"; $("[data-body]", c).appendChild(sb); adminStockOverview(sb).catch(e => { sb.innerHTML = `<div class="err-box">${esc(e.message)}</div>`; }); }
   if (o.branches.length) { const box = document.createElement("div"); box.dataset.attn = ""; $("[data-body]", c).prepend(box); adminAttention(box).catch(e => { box.innerHTML = `<div class="err-box" style="margin-bottom:14px">${esc(e.message)}</div>`; }); }
   const ch = $("[data-chart]", c); if (ch) barChart(ch, o.branches, [{ k: "income", label: "รายรับ", color: "#257de0" }, { k: "expense", label: "รายจ่าย", color: "#f47230" }], d => d.code || d.name.replace(/^สาขา\s*/, "").slice(0, 10), d => d.name);
   $$("[data-open]", c).forEach(b => { b.onclick = () => openBranchAsAdmin(b.dataset.open); });
 } };
+// v4.0.7 ภาพรวมสต็อกแต่ละสาขา
+async function adminStockOverview(box) {
+  box.innerHTML = `<div class="card card-b"><div class="boot" style="height:120px"><div class="spinner"></div></div></div>`;
+  const r = await api("GET", "/api/admin/overview/stock?" + rq() + "&biz=" + encodeURIComponent(S.biz || ""));
+  const T = r.totals, open = adminStockOverview.open = adminStockOverview.open || {};
+  const dash = v => v ? fmt(v) : `<span class="muted">-</span>`;
+  const qn = (n, u) => `${fmtQ(n)} <span class="muted small">${esc(u)}</span>`;
+  const ago = d => { if (!d) return `<span class="muted">ยังไม่เคย</span>`; const n = Math.round((Date.parse(today()) - Date.parse(d)) / 864e5); return `${thDate(d, true)}<div class="small ${n > 7 ? "neg" : "muted"}">${n <= 0 ? "วันนี้" : n + " วันก่อน"}</div>`; };
+  const det = b => `<div class="os-grid">
+          <div><h4>⚠️ ใกล้หมด / หมด</h4>${b.lowItems.length ? `<table class="tbl os-sub">${b.lowItems.map(x => `<tr><td>${esc(x.name)}</td><td class="num ${x.qty <= 0 ? "neg" : ""}">${qn(x.qty, x.unit)}</td><td class="num muted small">${x.min ? "ขั้นต่ำ " + fmtQ(x.min) : ""}</td></tr>`).join("")}</table>${b.low + b.out > b.lowItems.length ? `<div class="muted small">และอีก ${b.low + b.out - b.lowItems.length} รายการ</div>` : ""}` : `<div class="muted small">ไม่มี 👍</div>`}</div>
+          <div><h4>🔥 เบิกใช้มากสุด (บาท)</h4>${b.topUse.length ? `<table class="tbl os-sub">${b.topUse.map(x => `<tr><td>${esc(x.name)}</td><td class="num muted small">${qn(x.qty, x.unit)}</td><td class="num">${fmt(x.value)}</td></tr>`).join("")}</table>` : `<div class="muted small">ไม่มีการเบิกในช่วงนี้</div>`}</div>
+          <div><h4>💰 มูลค่าคงเหลือสูงสุด</h4>${b.topValue.length ? `<table class="tbl os-sub">${b.topValue.map(x => `<tr><td>${esc(x.name)}</td><td class="num muted small">${qn(x.qty, x.unit)}</td><td class="num">${fmt(x.value)}</td></tr>`).join("")}</table>` : `<div class="muted small">ไม่มีของคงเหลือ</div>`}</div>
+        </div><div style="margin-top:8px;text-align:right"><button class="btn sm" data-osopen="${b.id}">เปิดสต็อกสาขานี้ →</button></div>`;
+  const chips = b => `${b.out ? `<span class="chip bad">หมด ${b.out}</span> ` : ""}${b.low ? `<span class="chip warn">ใกล้หมด ${b.low}</span> ` : ""}${b.pending ? `<span class="chip">รออนุมัติ ${b.pending}</span>` : ""}${!b.out && !b.low && !b.pending ? `<span class="chip good">ปกติ</span>` : ""}`;
+  const draw = () => {
+    box.innerHTML = `<div class="card"><div class="card-h os-h"><h3>สต็อกแต่ละสาขา</h3><span class="muted small">ความเคลื่อนไหว ${thDate(r.from, true)} – ${thDate(r.to, true)} · มูลค่าคงเหลือ ณ ปัจจุบัน (FIFO)</span></div>
+      <div class="kpis os-kpis">
+        <div class="kpi"><div class="lbl">มูลค่าคงเหลือรวม</div><div class="val">${baht(T.value)}</div><div class="sub">${T.items} รายการ</div></div>
+        <div class="kpi"><div class="lbl">รับเข้า</div><div class="val">${baht(T.received)}</div><div class="sub">โอนระหว่างสาขา ${fmt(T.xferIn)}</div></div>
+        <div class="kpi"><div class="lbl">เบิกใช้</div><div class="val">${baht(T.used)}</div><div class="sub">ของเสีย ${fmt(T.waste)}${T.used ? ` (${fmt(T.waste / T.used * 100)}%)` : ""}</div></div>
+        <div class="kpi"><div class="lbl">ผลตรวจนับ</div><div class="val ${T.short - T.over > 0.005 ? "neg" : ""}">${T.short - T.over > 0.005 ? "ขาด " + fmt(T.short - T.over) : T.over - T.short > 0.005 ? "เกิน " + fmt(T.over - T.short) : "ตรง"}</div><div class="sub">ขาด ${fmt(T.short)} · เกิน ${fmt(T.over)}</div></div>
+        <div class="kpi"><div class="lbl">ต้องดูแล</div><div class="val ${T.low + T.out ? "warn-t" : ""}">${T.low + T.out} รายการ</div><div class="sub">ใกล้หมด ${T.low} · หมด ${T.out} · รออนุมัติ ${T.pending}</div></div></div>
+      <div class="tbl-wrap os-desk"><table class="tbl os-tbl"><thead><tr><th>สาขา</th><th class="num">มูลค่าคงเหลือ</th><th class="num">รับเข้า</th><th class="num">เบิกใช้</th><th class="num">ของเสีย</th><th class="num">โอนเข้า / ออก</th><th class="num">ตรวจนับ ขาด / เกิน</th><th class="num">พอใช้</th><th>สถานะ</th><th>นับล่าสุด</th></tr></thead><tbody>
+      ${r.branches.map(b => `<tr class="os-row" data-osb="${b.id}"><td><div class="row">${bdotH(b, `width:28px;height:28px;font-size:10px;border-radius:8px;background:${esc(b.color)}`)}<div><b>${esc(b.name)}</b><div class="muted small">${b.items} รายการ ${open[b.id] ? "▴" : "▾"}</div></div></div></td>
+        <td class="num"><b>${fmt(b.value)}</b></td><td class="num">${dash(b.received)}</td><td class="num">${dash(b.used)}</td>
+        <td class="num">${b.waste ? `${fmt(b.waste)}${b.wastePct != null ? `<div class="small ${b.wastePct >= 5 ? "neg" : "muted"}">${fmt(b.wastePct)}% ของเบิก</div>` : ""}` : `<span class="muted">-</span>`}</td>
+        <td class="num">${b.xferIn || b.xferOut ? `<span class="pos">+${fmt(b.xferIn)}</span><br><span class="neg">−${fmt(b.xferOut)}</span>` : `<span class="muted">-</span>`}</td>
+        <td class="num">${b.counts ? `<span class="${b.short ? "neg" : "muted"}">−${fmt(b.short)}</span><br><span class="${b.over ? "pos" : "muted"}">+${fmt(b.over)}</span>` : `<span class="muted small">ไม่ได้นับ</span>`}</td>
+        <td class="num">${b.coverDays == null ? `<span class="muted">-</span>` : `~${b.coverDays} วัน`}</td>
+        <td>${chips(b)}</td>
+        <td class="small">${ago(b.lastCount)}</td></tr>
+        ${open[b.id] ? `<tr class="os-det"><td colspan="10">${det(b)}</td></tr>` : ""}`).join("")}</tbody>
+      <tfoot><tr><td>รวม</td><td class="num">${fmt(T.value)}</td><td class="num">${fmt(T.received)}</td><td class="num">${fmt(T.used)}</td><td class="num">${fmt(T.waste)}</td><td class="num">+${fmt(T.xferIn)} / −${fmt(T.xferOut)}</td><td class="num">−${fmt(T.short)} / +${fmt(T.over)}</td><td></td><td></td><td></td></tr></tfoot></table></div>
+      <div class="os-mob">${r.branches.map(b => `<div class="os-card"><div class="os-ch" data-osb="${b.id}"><div class="row">${bdotH(b, `width:28px;height:28px;font-size:10px;border-radius:8px;background:${esc(b.color)}`)}<div class="grow"><b>${esc(b.name)}</b><div class="muted small">${b.items} รายการ · คงเหลือ <b>${fmt(b.value)}</b></div></div><span class="muted">${open[b.id] ? "▴" : "▾"}</span></div><div style="margin-top:6px">${chips(b)}</div></div>
+        <div class="os-mg"><div><small>รับเข้า</small>${dash(b.received)}</div><div><small>เบิกใช้</small>${dash(b.used)}</div>
+          <div><small>ของเสีย</small>${b.waste ? fmt(b.waste) + (b.wastePct != null ? ` <span class="small ${b.wastePct >= 5 ? "neg" : "muted"}">(${fmt(b.wastePct)}%)</span>` : "") : `<span class="muted">-</span>`}</div>
+          <div><small>โอนเข้า / ออก</small>${b.xferIn || b.xferOut ? `<span class="pos">+${fmt(b.xferIn)}</span> / <span class="neg">−${fmt(b.xferOut)}</span>` : `<span class="muted">-</span>`}</div>
+          <div><small>ตรวจนับ ขาด / เกิน</small>${b.counts ? `<span class="${b.short ? "neg" : "muted"}">−${fmt(b.short)}</span> / <span class="${b.over ? "pos" : "muted"}">+${fmt(b.over)}</span>` : `<span class="muted">ไม่ได้นับ</span>`}</div>
+          <div><small>พอใช้ / นับล่าสุด</small>${b.coverDays == null ? "-" : "~" + b.coverDays + " วัน"} · ${b.lastCount ? thDate(b.lastCount, true) : `<span class="muted">ยังไม่เคย</span>`}</div></div>
+        ${open[b.id] ? `<div class="os-mdet">${det(b)}</div>` : ""}</div>`).join("")}</div>
+      <div class="muted small" style="padding:8px 14px 12px;line-height:1.6">มูลค่าเป็นบาท · <b>พอใช้</b> = มูลค่าคงเหลือ ÷ ยอดเบิกเฉลี่ยต่อวันในช่วงที่เลือก · ของเสียเกิน 5% ของเบิกจะเป็นสีแดง · นับล่าสุดเกิน 7 วันเป็นสีแดง · แตะแถวเพื่อดูรายละเอียด</div></div>`;
+    $$("[data-osb]", box).forEach(tr => { tr.onclick = () => { open[tr.dataset.osb] = !open[tr.dataset.osb]; draw(); }; });
+    $$("[data-osopen]", box).forEach(b => { b.onclick = e => { e.stopPropagation(); openBranchAsAdmin(b.dataset.osopen, "stock"); }; });
+  };
+  draw();
+}
 /* ===== v3.6 ราคาวัตถุดิบตามช่วงเวลา (กราฟ) — สาขาเดียว หรือทุกสาขา (ผู้ดูแล) ===== */
 const SERIES = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]; // ลำดับคงที่ ผ่าน CVD
 const isoAdd = (iso, mo) => { const d = new Date(iso + "T00:00:00Z"); d.setUTCMonth(d.getUTCMonth() + mo); return d.toISOString().slice(0, 10); };
