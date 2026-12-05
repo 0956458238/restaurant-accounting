@@ -13,7 +13,7 @@ const crypto = require("crypto");
 const { Pool } = require("pg");
 
 const PORT = Number(process.env.PORT) || 3000;
-const BUILD_ID = "4.0.8";
+const BUILD_ID = "4.0.9";
 const INIT_ADMIN_USER = String(process.env.ADMIN_USER || "admin").trim();
 const INIT_ADMIN_PASS = String(process.env.ADMIN_PASS || "admin1234");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -4039,14 +4039,19 @@ route("GET", B + "/records/:id", async ctx => {
   if (!canSeeType(ctx, rows[0].type) && !can(ctx, ["dashboard", "accounts"], "view")) need(ctx, rows[0].type, "view");
   const f = await filesFor([rows[0].id]);
   const pays = (await pool.query("SELECT * FROM record_payments WHERE record_id=$1 ORDER BY pay_date, created_at", [rows[0].id])).rows.map(payOut);
-  return { record: { ...recordOut(rows[0], f[rows[0].id] || []), payments: pays } };
+  const stk = rows[0].type === "income" ? [] : (await pool.query("SELECT m.*, i.name AS item_name, i.unit FROM stock_moves m JOIN stock_items i ON i.id=m.item_id WHERE m.ref_record_id=$1 AND m.xfer_id IS NULL ORDER BY i.name", [rows[0].id])).rows
+    .map(m => ({ id: m.id, itemId: m.item_id, name: m.item_name, unit: m.unit || "", qty: Number(m.qty), amount: r2(Number(m.amount) || 0), status: m.status, date: m.move_date, inUnit: m.in_unit || "", inQty: m.in_qty == null ? null : Number(m.in_qty) }));
+  return { record: { ...recordOut(rows[0], f[rows[0].id] || []), payments: pays, stockLines: stk } };
 });
 
-async function applyRecordStock(ctx, recId, rec) {
+async function applyRecordStock(ctx, recId, rec, recv) {
   // ลบการเคลื่อนไหวสต็อกเดิมของเอกสารนี้ แล้วสร้างใหม่ตามบรรทัดที่ผูกกับสินค้า (ซื้อเข้า = รับเข้าสต็อก)
-  const old = await pool.query("SELECT DISTINCT item_id FROM stock_moves WHERE ref_record_id=$1", [recId]);
+  // v4.0.9 สถานะรับสินค้าต่อบรรทัดคงเดิมเมื่อแก้ไขเอกสาร · บรรทัดใหม่: ตามที่เลือกในฟอร์ม (recv) หรือตามสถานะเดิมของเอกสาร
+  const old = (await pool.query("SELECT item_id, status, move_date, note FROM stock_moves WHERE ref_record_id=$1", [recId])).rows;
   await pool.query("DELETE FROM stock_moves WHERE ref_record_id=$1", [recId]);
-  const touched = new Set(old.rows.map(r => r.item_id));
+  const touched = new Set(old.map(r => r.item_id));
+  const oldBy = {}; old.forEach(m => { oldBy[m.item_id] = m; });
+  const def = recv && recv.mode ? recv : old.some(m => m.status === "await") ? { mode: "await" } : { mode: "done" };
   if (rec && rec.type !== "income") {
     const ratio = rec.subtotal > 0 ? (rec.subtotal - rec.discount) / rec.subtotal : 1;
     for (const it of rec.items) {
@@ -4056,16 +4061,20 @@ async function applyRecordStock(ctx, recId, rec) {
       const amount = r2(it.amount * ratio);
       const uf = it.pack ? packUF(si.rows[0], it.pack) : unitFactor(si.rows[0], it.unit, false); // หน่วยในบรรทัดตรงกับหน่วยอื่นของสินค้า (เช่น ถุง) → แปลงเป็นหน่วยหลัก
       const bq = r4(it.qty * uf.f);
-      await pool.query(`INSERT INTO stock_moves (id,branch_id,item_id,move_date,kind,qty,unit_cost,amount,note,ref_record_id,created_by,created_at,in_unit,in_qty,in_price)
-        VALUES ($1,$2,$3,$4,'in',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-        [uid(), ctx.branch.id, it.stockItemId, rec.date, bq, r4(amount / bq), amount, "ซื้อเข้า " + (rec.docNo || ""), recId, ctx.session.actor, now(),
-          it.pack ? it.pack.unit : uf.f !== 1 ? uf.unit : null, it.pack ? it.pack.n : uf.f !== 1 ? it.qty : null, it.pack ? r4(amount / it.pack.n) : uf.f !== 1 ? r4(amount / it.qty) : null]);
+      const o = oldBy[it.stockItemId];
+      let st, md;
+      if (o && !(recv && recv.mode)) { st = o.status === "await" ? "await" : "approved"; md = o.status === "await" || !/ · รับสินค้า /.test(o.note || "") || o.move_date < rec.date ? rec.date : o.move_date; }
+      else if (def.mode === "await") { st = "await"; md = rec.date; }
+      else { st = "approved"; md = isDate(def.date) && def.date >= rec.date ? def.date : rec.date; }
+      await pool.query(`INSERT INTO stock_moves (id,branch_id,item_id,move_date,kind,qty,unit_cost,amount,note,ref_record_id,created_by,created_at,in_unit,in_qty,in_price,status)
+        VALUES ($1,$2,$3,$4,'in',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+        [uid(), ctx.branch.id, it.stockItemId, md, bq, r4(amount / bq), amount, "ซื้อเข้า " + (rec.docNo || "") + (st === "await" ? " · รอรับสินค้า" : md !== rec.date || (o && / · รับสินค้า /.test(o.note || "") && !(recv && recv.mode)) ? " · รับสินค้า " + md : ""), recId, ctx.session.actor, now(),
+          it.pack ? it.pack.unit : uf.f !== 1 ? uf.unit : null, it.pack ? it.pack.n : uf.f !== 1 ? it.qty : null, it.pack ? r4(amount / it.pack.n) : uf.f !== 1 ? r4(amount / it.qty) : null, st]);
       touched.add(it.stockItemId);
     }
   }
   for (const id of touched) await recomputeItem(id);
 }
-
 async function saveRecord(ctx, existing) {
   const b = ctx.body || {};
   const type = existing ? existing.type : b.type;
@@ -4101,7 +4110,8 @@ async function saveRecord(ctx, existing) {
       vat_mode,vat_amount,total,payment_channel,due_date,note,created_by,created_at,source,id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,'manual',$21)`,
       [...vals, ctx.session.actor, now(), id]);
   }
-  await applyRecordStock(ctx, id, { type, date, docNo, items: c.items, subtotal: c.subtotal, discount: c.discount });
+  await applyRecordStock(ctx, id, { type, date, docNo, items: c.items, subtotal: c.subtotal, discount: c.discount },
+    b.stockRecv === "await" ? { mode: "await" } : b.stockRecv === "done" ? { mode: "done", date: b.stockRecvDate } : null);
   await linkShopRows(ctx, id, type === "income" ? [] : c.items);
   const TYPE_TH = { income: "รายรับ", expense: "รายจ่าย", invest: "สินทรัพย์/งบลงทุน" };
   await logActivity(ctx, existing ? "record_edit" : "record_add", (existing ? "แก้ไข" : "บันทึก") + TYPE_TH[type] + " " + docNo + " ฿" + c.total.toLocaleString("en-US", { minimumFractionDigits: 2 }), ctx.branch.id);
@@ -6378,10 +6388,12 @@ async function planStockOut(planId) {
 // รายการผ่อนที่ยังรอรับสินค้า (แสดงที่หน้าสต็อก)
 route("GET", B + "/stock/awaiting", async ctx => {
   await needBranch(ctx, "stock", "view");
-  const rows = (await pool.query(`SELECT m.*, i.name AS item_name, i.unit, p.card, p.description AS pdesc, p.party AS pparty, p.purchase_date, p.total AS ptotal, p.months
-    FROM stock_moves m JOIN stock_items i ON i.id=m.item_id LEFT JOIN card_plans p ON p.id=m.plan_id WHERE m.branch_id=$1 AND m.status='await' ORDER BY m.move_date, m.created_at`, [ctx.branch.id])).rows;
+  const rows = (await pool.query(`SELECT m.*, i.name AS item_name, i.unit, p.card, p.description AS pdesc, p.party AS pparty, p.purchase_date, p.total AS ptotal, p.months,
+      r.doc_no AS rdoc, r.party AS rparty, r.description AS rdesc, r.rec_date AS rdate, r.total AS rtotal
+    FROM stock_moves m JOIN stock_items i ON i.id=m.item_id LEFT JOIN card_plans p ON p.id=m.plan_id LEFT JOIN records r ON r.id=m.ref_record_id WHERE m.branch_id=$1 AND m.status='await' ORDER BY m.move_date, m.created_at`, [ctx.branch.id])).rows;
   const g = {};
-  rows.forEach(m => { const k = m.plan_id || m.id; const x = g[k] = g[k] || { planId: m.plan_id || "", card: m.card || "", description: m.pdesc || "", party: m.pparty || "", date: m.purchase_date || m.move_date, total: r2(Number(m.ptotal) || 0), months: Number(m.months) || 0, lines: [] };
+  rows.forEach(m => { const k = m.plan_id || m.ref_record_id || m.id; const x = g[k] = g[k] || { planId: m.plan_id || "", recordId: m.ref_record_id || "", docNo: m.rdoc || "", card: m.card || "",
+      description: m.pdesc || m.rdesc || "", party: m.pparty || m.rparty || "", date: m.purchase_date || m.rdate || m.move_date, total: r2(Number(m.ptotal || m.rtotal) || 0), months: Number(m.months) || 0, lines: [] };
     x.lines.push({ id: m.id, itemId: m.item_id, name: m.item_name, unit: m.unit || "", qty: Number(m.qty), inUnit: m.in_unit || "", inQty: m.in_qty == null ? null : Number(m.in_qty), amount: stockBoss(ctx) ? r2(Number(m.amount) || 0) : null }); });
   return { groups: Object.values(g) };
 });
@@ -6398,22 +6410,26 @@ route("POST", B + "/stock/receive", async ctx => {
   if (!rows.length) throw bad("ไม่พบรายการที่รอรับสินค้า (อาจรับไปแล้ว)");
   const pur = rows.map(m => m.plan_id).filter(Boolean)[0];
   if (pur) { const p = (await pool.query("SELECT purchase_date FROM card_plans WHERE id=$1", [pur])).rows[0]; if (p && date < p.purchase_date) throw bad("วันที่รับสินค้าต้องไม่ก่อนวันที่ซื้อ (" + p.purchase_date + ")"); }
+  for (const m of rows) if (m.ref_record_id && date < m.move_date) throw bad("วันที่รับสินค้าต้องไม่ก่อนวันที่เอกสาร (" + m.move_date + ")");
   const st = stockBoss(ctx) ? "approved" : "pending";
   for (const m of rows) await pool.query("UPDATE stock_moves SET status=$1, move_date=$2, note=$3, approved_by=$4, approved_at=$5 WHERE id=$6",
-    [st, date, String(m.note || "").replace(/ · รอรับสินค้า$/, "") + " · รับสินค้า " + date + " โดย " + ctx.session.actor, st === "approved" ? ctx.session.actor : null, st === "approved" ? now() : null, m.id]);
+    [st, date, String(m.note || "").replace(/ · รอรับสินค้า$/, "").replace(/ · รับสินค้า .*$/, "") + " · รับสินค้า " + date + " โดย " + ctx.session.actor, st === "approved" ? ctx.session.actor : null, st === "approved" ? now() : null, m.id]);
   for (const id of new Set(rows.map(m => m.item_id))) await recomputeItem(id);
-  await logActivity(ctx, "stock_receive", "ยืนยันรับสินค้า (ผ่อนบัตร) " + rows.length + " รายการ: " + rows.map(m => m.item_name).slice(0, 5).join(", ") + " วันที่ " + date + (st === "pending" ? " · รออนุมัติ" : ""), ctx.branch.id);
+  await logActivity(ctx, "stock_receive", "ยืนยันรับสินค้า " + rows.length + " รายการ: " + rows.map(m => m.item_name).slice(0, 5).join(", ") + " วันที่ " + date + (st === "pending" ? " · รออนุมัติ" : ""), ctx.branch.id);
   return { ok: true, count: rows.length, status: st };
 });
 // ยกเลิกการรับสินค้า (กลับเป็นรอรับ) — ผู้อนุมัติสต็อกเท่านั้น
 route("POST", B + "/stock/receive/undo", async ctx => {
   await needBranch(ctx, "stock", "edit");
   if (!stockBoss(ctx)) throw new HttpError(403, "ยกเลิกการรับสินค้าได้เฉพาะผู้จัดการ / ผู้อนุมัติสต็อก");
-  const planId = str((ctx.body || {}).planId, 100); if (!planId) throw bad("ไม่ระบุแผนผ่อน");
-  const p = (await pool.query("SELECT purchase_date FROM card_plans WHERE id=$1 AND branch_id=$2", [planId, ctx.branch.id])).rows[0]; if (!p) throw new HttpError(404, "ไม่พบแผนผ่อน");
-  const rows = (await pool.query("UPDATE stock_moves SET status='await', move_date=$1, approved_by=NULL, approved_at=NULL, note=regexp_replace(note, ' · รับสินค้า .*$', '') || ' · รอรับสินค้า' WHERE plan_id=$2 AND branch_id=$3 AND status<>'await' RETURNING item_id", [p.purchase_date, planId, ctx.branch.id])).rows;
+  const planId = str((ctx.body || {}).planId, 100), recordId = str((ctx.body || {}).recordId, 100); if (!planId && !recordId) throw bad("ไม่ระบุเอกสาร");
+  const p = planId ? (await pool.query("SELECT purchase_date AS d FROM card_plans WHERE id=$1 AND branch_id=$2", [planId, ctx.branch.id])).rows[0]
+    : (await pool.query("SELECT rec_date AS d FROM records WHERE id=$1 AND branch_id=$2", [recordId, ctx.branch.id])).rows[0];
+  if (!p) throw new HttpError(404, "ไม่พบเอกสาร");
+  const rows = (await pool.query(`UPDATE stock_moves SET status='await', move_date=$1, approved_by=NULL, approved_at=NULL, note=regexp_replace(note, ' · รับสินค้า .*$', '') || ' · รอรับสินค้า'
+    WHERE ${planId ? "plan_id" : "ref_record_id"}=$2 AND branch_id=$3 AND status<>'await' AND xfer_id IS NULL RETURNING item_id`, [p.d, planId || recordId, ctx.branch.id])).rows;
   for (const id of new Set(rows.map(r => r.item_id))) await recomputeItem(id);
-  await logActivity(ctx, "stock_receive_undo", "ยกเลิกการรับสินค้า (ผ่อนบัตร) " + rows.length + " รายการ", ctx.branch.id);
+  await logActivity(ctx, "stock_receive_undo", "ยกเลิกการรับสินค้า " + rows.length + " รายการ", ctx.branch.id);
   return { ok: true, count: rows.length };
 });
 // สร้างแผนผ่อนชำระ: ลงค่าใช้จ่ายเป็นรายเดือน เดือนละ 1 งวด (แต่ละงวดเป็นเอกสารของเดือนนั้น และอยู่ในบิลบัตรของเดือนนั้น)
