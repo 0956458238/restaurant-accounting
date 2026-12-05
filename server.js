@@ -13,7 +13,7 @@ const crypto = require("crypto");
 const { Pool } = require("pg");
 
 const PORT = Number(process.env.PORT) || 3000;
-const BUILD_ID = "4.0.13";
+const BUILD_ID = "4.0.14";
 const INIT_ADMIN_USER = String(process.env.ADMIN_USER || "admin").trim();
 const INIT_ADMIN_PASS = String(process.env.ADMIN_PASS || "admin1234");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -5078,6 +5078,54 @@ async function poDecide(ctx, p, dec, rest) {
   await logActivity(ctx, st === "rejected" ? "po_rejected" : "po_approve", p.po_no + ": " + (okN.length ? "อนุมัติ " + okN.length + " รายการ" : "") + (noN.length ? (okN.length ? " · " : "") + "ไม่อนุมัติ " + noN.join(", ") : "") + (open ? " · ยังเหลือรอพิจารณา " + lines.filter(l => !l.st).length + " รายการ" : ""), p.branch_id);
   return { ok: true, status: st, approved: okN.length, rejected: noN.length };
 }
+// v4.0.14 แก้ไขใบสั่งซื้อ (เลขที่เดิม): จำนวน / หน่วย / ผู้ค้า / หมายเหตุ / เอารายการออก — เฉพาะรายการที่ยังไม่ได้ซื้อ
+route("PUT", B + "/shopping/po/:id", async ctx => {
+  await needBranch(ctx, "stock", "edit");
+  const p = (await pool.query("SELECT * FROM purchase_orders WHERE id=$1 AND branch_id=$2", [ctx.params.id, ctx.branch.id])).rows[0];
+  if (!p) throw new HttpError(404, "ไม่พบใบสั่งซื้อ");
+  if (!["pending", "approved"].includes(p.status)) throw bad("แก้ไขได้เฉพาะใบที่รออนุมัติ หรืออนุมัติแล้วแต่ยังซื้อไม่ครบ");
+  if (!stockBoss(ctx) && !(p.status === "pending" && p.created_by === ctx.session.actor)) throw new HttpError(403, "แก้ไขใบสั่งซื้อได้เฉพาะผู้จัดการ/ผู้อนุมัติสต็อก (หรือผู้ขอ ขณะยังรออนุมัติ)");
+  const b = ctx.body || {}, want = {}; (Array.isArray(b.lines) ? b.lines : []).forEach(x => { if (x && x.shopId) want[String(x.shopId)] = x; });
+  let lines = []; try { lines = JSON.parse(p.lines_json || "[]"); } catch (e) {}
+  const open = new Set((await pool.query("SELECT id FROM shop_items WHERE po_id=$1 AND status='open'", [p.id])).rows.map(r => r.id));
+  const out = [], chg = [];
+  for (const l of lines) {
+    const w = want[l.shopId];
+    if (l.st === "no" || !w || !open.has(l.shopId)) { out.push(l); continue; }
+    if (w.remove) { await pool.query("UPDATE shop_items SET po_id=NULL, reject_reason=$2 WHERE id=$1", [l.shopId, "เอาออกจาก " + p.po_no]); chg.push("เอาออก " + l.name); continue; }
+    const q = num(w.qty, NaN); if (!(q > 0)) throw bad("จำนวนของ \"" + l.name + "\" ต้องมากกว่า 0");
+    let unit = str(w.unit, 30) || l.unit, baseQty = l.baseQty, price = l.price;
+    if (l.itemId) { const it = (await pool.query("SELECT * FROM stock_items WHERE id=$1 AND branch_id=$2", [l.itemId, ctx.branch.id])).rows[0];
+      if (it) { const uf = unitFactor(it, unit, true); unit = uf.unit; baseQty = r4(q * uf.f); if (unit !== l.unit) price = r2(Number(it.avg_cost) * uf.f); } }
+    const party = w.party != null ? str(w.party, 200).trim() : (l.party || ""), note = w.note != null ? str(w.note, 300) : (l.note || "");
+    if (q !== Number(l.qty) || unit !== l.unit || party !== (l.party || "") || note !== (l.note || "")) chg.push(l.name + (q !== Number(l.qty) || unit !== l.unit ? " " + l.qty + " " + l.unit + " → " + q + " " + unit : "") + (party !== (l.party || "") ? " · ผู้ค้า " + (party || "-") : ""));
+    Object.assign(l, { qty: r4(q), unit, baseQty, price, party, note });
+    await pool.query("UPDATE shop_items SET qty=$1, unit=$2, note=$3, party=$4 WHERE id=$5", [r4(q), unit, note || null, party || null, l.shopId]);
+    if (l.itemId && party) await pool.query("UPDATE stock_items SET pref_party=$1 WHERE id=$2", [party, l.itemId]);
+    out.push(l);
+  }
+  const note = b.note != null ? str(b.note, 300) : p.note;
+  const live = out.filter(l => l.st !== "no");
+  const anyBought = Number((await pool.query("SELECT COUNT(*)::int AS c FROM shop_items WHERE po_id=$1 AND status<>'open'", [p.id])).rows[0].c) > 0;
+  const st = live.length ? p.status : anyBought ? "done" : "cancelled";
+  await pool.query("UPDATE purchase_orders SET lines_json=$1, note=$2, status=$3 WHERE id=$4", [JSON.stringify(out), note || null, st, p.id]);
+  await logActivity(ctx, "po_edit", "แก้ไขใบสั่งซื้อ " + p.po_no + (chg.length ? ": " + chg.slice(0, 6).join(" · ") : "") + (note !== p.note ? " · แก้หมายเหตุ" : ""), ctx.branch.id);
+  return { ok: true, status: st, changed: chg.length };
+});
+// v4.0.14 ถอยกลับเป็น "รออนุมัติ" (อนุมัติผิด) — ทำได้เมื่อยังไม่มีรายการไหนถูกซื้อ
+route("POST", B + "/shopping/po/:id/unapprove", async ctx => {
+  await needBranch(ctx, "stock", "view"); if (!stockBoss(ctx)) throw new HttpError(403, "ต้องเป็นผู้จัดการ/ผู้อนุมัติสต็อก");
+  const p = (await pool.query("SELECT * FROM purchase_orders WHERE id=$1 AND branch_id=$2", [ctx.params.id, ctx.branch.id])).rows[0];
+  if (!p) throw new HttpError(404, "ไม่พบใบสั่งซื้อ"); if (p.status !== "approved") throw bad("ถอยกลับได้เฉพาะใบที่อนุมัติแล้ว");
+  const bought = Number((await pool.query("SELECT COUNT(*)::int AS c FROM shop_items WHERE po_id=$1 AND status<>'open'", [p.id])).rows[0].c);
+  if (bought) throw bad("มีรายการที่ซื้อแล้ว " + bought + " รายการ — ถอยกลับไม่ได้ (ยกเลิก “ซื้อแล้ว” ก่อน หรือแก้ไขเฉพาะรายการที่เหลือ)");
+  let lines = []; try { lines = JSON.parse(p.lines_json || "[]"); } catch (e) {}
+  lines.forEach(l => { if (l.st === "ok") delete l.st; });
+  if (!lines.some(l => !l.st)) throw bad("ไม่มีรายการที่ถอยกลับได้");
+  await pool.query("UPDATE purchase_orders SET lines_json=$1, status='pending', approved_by=NULL, approved_at=NULL WHERE id=$2", [JSON.stringify(lines), p.id]);
+  await logActivity(ctx, "po_unapprove", "ถอยกลับใบสั่งซื้อ " + p.po_no + " เป็นรออนุมัติ", ctx.branch.id);
+  return { ok: true };
+});
 // ยกเลิกใบสั่งซื้อที่อนุมัติแล้ว (ทั้งใบ หรือบางรายการ) — เฉพาะรายการที่ยังไม่ได้ซื้อ → กลับไปเป็นร่างในลิสต์ "ต้องซื้อ" พร้อมเหตุผล · ที่ซื้อแล้วไม่กระทบ
 route("POST", B + "/shopping/po/:id/cancel", async ctx => {
   await needBranch(ctx, "stock", "view"); if (!stockBoss(ctx)) throw new HttpError(403, "ยกเลิกใบที่อนุมัติแล้วได้เฉพาะผู้จัดการ/ผู้อนุมัติสต็อก");
