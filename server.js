@@ -13,7 +13,7 @@ const crypto = require("crypto");
 const { Pool } = require("pg");
 
 const PORT = Number(process.env.PORT) || 3000;
-const BUILD_ID = "4.0.6";
+const BUILD_ID = "4.0.8";
 const INIT_ADMIN_USER = String(process.env.ADMIN_USER || "admin").trim();
 const INIT_ADMIN_PASS = String(process.env.ADMIN_PASS || "admin1234");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -331,6 +331,8 @@ async function initDb() {
     CREATE INDEX IF NOT EXISTS idx_line_outbox ON line_outbox(sent_at, target);
     CREATE TABLE IF NOT EXISTS line_targets (id TEXT PRIMARY KEY, type TEXT, name TEXT, added_at BIGINT);
     ALTER TABLE stock_items ADD COLUMN IF NOT EXISTS no_alert BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE stock_moves ADD COLUMN IF NOT EXISTS plan_id TEXT;
+    CREATE INDEX IF NOT EXISTS idx_stock_moves_plan ON stock_moves(plan_id);
     ALTER TABLE branches ADD COLUMN IF NOT EXISTS work_hours NUMERIC NOT NULL DEFAULT 9;
     ALTER TABLE branches ADD COLUMN IF NOT EXISTS ot_min INT NOT NULL DEFAULT 30;
     CREATE TABLE IF NOT EXISTS ot_requests (id TEXT PRIMARY KEY, branch_id TEXT NOT NULL, employee_id TEXT NOT NULL, emp_name TEXT, work_date TEXT, in_at BIGINT, out_at BIGINT, minutes INT NOT NULL,
@@ -3350,6 +3352,54 @@ route("GET", "/api/admin/overview", async ctx => {
   const tot = k => r2(out.reduce((a, x) => a + x[k], 0));
   return { from, to, branches: out, months, totals: { income: tot("income"), expense: tot("expense"), invest: tot("invest"), net: tot("net"), cashNet: tot("cashNet"), stockAdj: tot("stockAdj"), stockValue: tot("stockValue"), employees: out.reduce((a, x) => a + x.employees, 0) } };
 });
+/* v4.0.7 ภาพรวมสต็อกแต่ละสาขา (หน้าภาพรวมทุกสาขา) */
+route("GET", "/api/admin/overview/stock", async ctx => {
+  needAdmin(ctx);
+  const { from, to } = rangeOf(ctx.query);
+  const biz = str(ctx.query.biz, 100);
+  const br = (await pool.query("SELECT id, code, name, color, active, logo FROM branches" + (biz ? " WHERE business_id=$1" : "") + " ORDER BY sort_order, created_at", biz ? [biz] : [])).rows;
+  const ids = br.map(b => b.id); if (!ids.length) return { from, to, branches: [], totals: {} };
+  const items = (await pool.query(`SELECT branch_id, COUNT(*) FILTER (WHERE active)::int AS n, COALESCE(SUM(CASE WHEN active THEN qty*avg_cost ELSE 0 END),0)::float AS v,
+      COUNT(*) FILTER (WHERE active AND min_qty>0 AND qty<=min_qty AND qty>0 AND NOT no_alert)::int AS low,
+      COUNT(*) FILTER (WHERE active AND qty<=0 AND (min_qty>0 OR qty<0) AND NOT no_alert)::int AS out0
+    FROM stock_items WHERE branch_id = ANY($1) GROUP BY branch_id`, [pgArr(ids)])).rows;
+  const mv = (await pool.query(`SELECT branch_id,
+      COALESCE(SUM(ABS(amount)) FILTER (WHERE kind='in' AND xfer_id IS NULL),0)::float AS rin,
+      COALESCE(SUM(ABS(amount)) FILTER (WHERE kind='out' AND xfer_id IS NULL),0)::float AS rout,
+      COALESCE(SUM(ABS(amount)) FILTER (WHERE kind='waste'),0)::float AS waste,
+      COALESCE(SUM(ABS(amount)) FILTER (WHERE kind='in' AND xfer_id IS NOT NULL),0)::float AS xin,
+      COALESCE(SUM(ABS(amount)) FILTER (WHERE kind='out' AND xfer_id IS NOT NULL),0)::float AS xout,
+      COALESCE(SUM(amount) FILTER (WHERE kind='count' AND amount<0),0)::float AS short,
+      COALESCE(SUM(amount) FILTER (WHERE kind='count' AND amount>0),0)::float AS over,
+      COUNT(*) FILTER (WHERE kind='count')::int AS ncount, COUNT(DISTINCT move_date) FILTER (WHERE kind='out' AND xfer_id IS NULL)::int AS outdays
+    FROM stock_moves WHERE branch_id = ANY($1) AND status='approved' AND move_date BETWEEN $2 AND $3 GROUP BY branch_id`, [pgArr(ids), from, to])).rows;
+  const misc = (await pool.query(`SELECT branch_id, COUNT(*) FILTER (WHERE status='pending')::int AS pend, MAX(move_date) FILTER (WHERE kind='count' AND status='approved') AS lastcount,
+      MAX(move_date) FILTER (WHERE kind='out' AND status='approved') AS lastout FROM stock_moves WHERE branch_id = ANY($1) GROUP BY branch_id`, [pgArr(ids)])).rows;
+  const lowList = (await pool.query(`SELECT branch_id, id, name, unit, qty::float AS qty, min_qty::float AS min FROM stock_items WHERE branch_id = ANY($1) AND active AND NOT no_alert AND ((min_qty>0 AND qty<=min_qty) OR qty<0)
+    ORDER BY CASE WHEN min_qty>0 THEN qty/min_qty ELSE -1 END, name`, [pgArr(ids)])).rows;
+  const topUse = (await pool.query(`SELECT * FROM (SELECT m.branch_id, m.item_id, i.name, i.unit, SUM(ABS(m.qty))::float AS q, SUM(ABS(COALESCE(m.amount,0)))::float AS v,
+      ROW_NUMBER() OVER (PARTITION BY m.branch_id ORDER BY SUM(ABS(COALESCE(m.amount,0))) DESC) AS rn
+    FROM stock_moves m JOIN stock_items i ON i.id=m.item_id WHERE m.branch_id = ANY($1) AND m.status='approved' AND m.kind='out' AND m.xfer_id IS NULL AND m.move_date BETWEEN $2 AND $3
+    GROUP BY m.branch_id, m.item_id, i.name, i.unit) t WHERE rn<=5`, [pgArr(ids), from, to])).rows;
+  const topVal = (await pool.query(`SELECT * FROM (SELECT branch_id, id, name, unit, qty::float AS qty, (qty*avg_cost)::float AS v, ROW_NUMBER() OVER (PARTITION BY branch_id ORDER BY qty*avg_cost DESC) AS rn
+    FROM stock_items WHERE branch_id = ANY($1) AND active AND qty>0) t WHERE rn<=5`, [pgArr(ids)])).rows;
+  const days = Math.max(1, Math.round((Date.parse(to) - Date.parse(from)) / 864e5) + 1);
+  const out = br.map(b => {
+    const it = items.find(x => x.branch_id === b.id) || {}, m = mv.find(x => x.branch_id === b.id) || {}, x = misc.find(y => y.branch_id === b.id) || {};
+    const use = r2(Number(m.rout) || 0), value = r2(Number(it.v) || 0), perDay = use / days;
+    return { id: b.id, code: b.code, name: b.name, color: b.color, logo: b.logo || "", active: b.active,
+      items: Number(it.n) || 0, value, low: Number(it.low) || 0, out: Number(it.out0) || 0, pending: Number(x.pend) || 0,
+      received: r2(Number(m.rin) || 0), used: use, waste: r2(Number(m.waste) || 0), xferIn: r2(Number(m.xin) || 0), xferOut: r2(Number(m.xout) || 0),
+      short: r2(-(Number(m.short) || 0)), over: r2(Number(m.over) || 0), counts: Number(m.ncount) || 0,
+      wastePct: use > 0 ? r2((Number(m.waste) || 0) / use * 100) : null, coverDays: perDay > 0.01 ? Math.round(value / perDay) : null,
+      lastCount: x.lastcount || "", lastOut: x.lastout || "",
+      lowItems: lowList.filter(y => y.branch_id === b.id).slice(0, 8).map(y => ({ id: y.id, name: y.name, unit: y.unit || "", qty: r4(y.qty), min: r4(y.min) })),
+      topUse: topUse.filter(y => y.branch_id === b.id).sort((a, c) => a.rn - c.rn).map(y => ({ name: y.name, unit: y.unit || "", qty: r4(y.q), value: r2(y.v) })),
+      topValue: topVal.filter(y => y.branch_id === b.id).sort((a, c) => a.rn - c.rn).map(y => ({ name: y.name, unit: y.unit || "", qty: r4(y.qty), value: r2(y.v) })) };
+  });
+  const tot = k => r2(out.reduce((a, y) => a + (y[k] || 0), 0));
+  return { from, to, days, branches: out, totals: { value: tot("value"), items: tot("items"), low: tot("low"), out: tot("out"), pending: tot("pending"), received: tot("received"), used: tot("used"), waste: tot("waste"), short: tot("short"), over: tot("over"), xferIn: tot("xferIn"), xferOut: tot("xferOut") } };
+});
 /* ===== v3.8 คู่ค้า: ผู้ซื้อ (ลูกค้า) / ผู้ขาย (ซัพพลายเออร์) / ทั้งสอง ===== */
 const PARTNER_KINDS = { buyer: "ผู้ซื้อ (ลูกค้า)", seller: "ผู้ขาย (ซัพพลายเออร์)", both: "ทั้งผู้ซื้อและผู้ขาย" };
 const partnerOut = r => ({ id: r.id, kind: r.kind, name: r.name, contact: r.contact || "", phone: r.phone || "", taxId: r.tax_id || "", address: r.address || "", note: r.note || "", active: r.active,
@@ -4545,7 +4595,7 @@ const MOVE_KINDS = { in: "รับเข้า", out: "เบิกใช้", 
 // แก้ไข/ลบรายการสต็อกได้ไหม: ผู้อนุมัติ = ทุกรายการ (ยกเว้นที่มาจากเอกสารซื้อ) · พนักงาน = การเบิกของตัวเองภายในวันเดียวกัน หรือรายการของตัวเองที่ยังรออนุมัติ/ไม่อนุมัติ
 function moveEditable(ctx, m) {
   if (m.xfer_id) return false;
-  if (m.ref_record_id) return false;
+  if (m.ref_record_id || m.status === "await") return false;
   if (ctx.perms.approve.stock) return true;
   if (!can(ctx, "stock", "edit") || m.created_by !== ctx.session.actor) return false;
   if (m.status !== "approved") return true;
@@ -4558,7 +4608,7 @@ function moveOut(m, ctx) {
     status: m.status || "approved", approvedBy: m.approved_by || "", approvedAt: Number(m.approved_at) || null, rejectReason: m.reject_reason || "", itemQty: m.item_qty == null ? null : Number(m.item_qty),
     xferDir: m.xfer_dir || "", xferBranch: m.xfer_branch || "", xferId: m.xfer_id || "",
     inUnit: m.in_unit || "", inQty: m.in_qty == null ? null : Number(m.in_qty), inPrice: m.in_price == null ? null : Number(m.in_price), costFixed: m.cost_fixed == null ? null : Number(m.cost_fixed),
-    canEdit: ctx ? moveEditable(ctx, m) : false };
+    planId: m.plan_id || "", canEdit: ctx ? moveEditable(ctx, m) : false };
 }
 route("GET", B + "/stock/moves", async ctx => {
   await needBranch(ctx, "stock", "view");
@@ -6183,10 +6233,19 @@ async function stockAdjust(bid, from, to) {
   const pending = Number((await pool.query("SELECT COUNT(*)::int AS c FROM stock_moves WHERE branch_id=$1 AND status='pending' AND move_date<=$2", [bid, to])).rows[0].c) || 0;
   return { begin, end, other, adj: r2(end - begin - other), pending };
 }
+// v4.0.8 ของที่ซื้อผ่อนบัตร: ค่าใช้จ่ายลงเป็นงวดรายเดือน แต่ของเข้าคลังเต็มมูลค่าวันที่รับ
+//   → นับมูลค่าที่รับเข้าเป็น "รับเข้าอื่น" และหักส่วนของงวดผ่อนที่เป็นค่าสินค้าในสต็อกออก เพื่อไม่ให้กำไรเดือนที่รับของพุ่งผิดปกติ (ต้นทุนเกิดเมื่อเบิกใช้)
+async function planStockOther(bid, from, to) {
+  const recv = Number((await pool.query("SELECT COALESCE(SUM(amount),0)::float AS s FROM stock_moves WHERE branch_id=$1 AND status='approved' AND kind='in' AND plan_id IS NOT NULL AND move_date BETWEEN $2 AND $3", [bid, from, to])).rows[0].s) || 0;
+  const inst = (await pool.query(`SELECT p.id, p.months, sv.v, (SELECT COUNT(DISTINCT r.plan_seq) FROM records r WHERE r.plan_id=p.id AND r.rec_date BETWEEN $2 AND $3)::int AS n
+    FROM card_plans p JOIN (SELECT plan_id, SUM(amount)::float AS v FROM stock_moves WHERE branch_id=$1 AND plan_id IS NOT NULL AND status<>'rejected' GROUP BY plan_id) sv ON sv.plan_id=p.id WHERE p.branch_id=$1`, [bid, from, to])).rows;
+  const ded = inst.reduce((a, x) => a + (Number(x.months) > 0 ? Number(x.v) * Number(x.n) / Number(x.months) : 0), 0);
+  return r2(recv - ded);
+}
 async function manualStockIn(bid, from, to) {
   // v3.9.3 ของที่คีย์รับเข้าเอง/ยอดยกมา ถือว่าลงรายจ่ายไว้แล้ว (เช่น รายจ่ายอื่นๆ) → ไม่หัก · หักเฉพาะของที่รับโยกจากสาขาอื่น (ต้นทุนอยู่ที่สาขาต้นทาง)
   const r = await pool.query("SELECT COALESCE(SUM(amount),0)::float AS s FROM stock_moves WHERE branch_id=$1 AND status='approved' AND kind='in' AND ref_record_id IS NULL AND xfer_id IS NOT NULL AND move_date BETWEEN $2 AND $3", [bid, from, to]);
-  return r2(r.rows[0].s);
+  return r2(r.rows[0].s + await planStockOther(bid, from, to));
 }
 async function plData(bid, from, to, useInv) {
   const { g } = await fsAmounts(bid, from, to);
@@ -6284,6 +6343,79 @@ async function feeCategory(bid) {
 }
 const splitAmt = (total, n) => { const per = Math.floor(total / n * 100) / 100; const a = Array(n).fill(per); a[n - 1] = r2(total - per * (n - 1)); return a; };
 
+/* v4.0.8 ผ่อนบัตร + ผูกสต็อก: ของเข้าคลังเต็มมูลค่า (ไม่ใช่ทีละงวด) · ต้องกด "ยืนยันรับสินค้า" ก่อน ระบบจึงนับเข้าสต็อก
+   status 'await' = รอรับสินค้า (ไม่นับยอด/มูลค่า) → รับแล้ว = 'approved' (หรือ 'pending' ถ้าผู้รับไม่ใช่ผู้อนุมัติสต็อก) */
+async function planStock(ctx, planId, c, date, cardName, recvDate, replaceId) {
+  const touched = new Set();
+  if (replaceId) { // แก้ไขแผนผ่อน: ถ้าแผนเดิมรับของแล้ว ให้แผนใหม่ถือว่ารับแล้ววันเดียวกัน
+    const old = (await pool.query("SELECT item_id, status, move_date FROM stock_moves WHERE plan_id=$1 AND branch_id=$2", [replaceId, ctx.branch.id])).rows;
+    const got = old.filter(m => m.status !== "await").map(m => m.move_date).sort()[0];
+    if (got && !recvDate) recvDate = got;
+    await pool.query("DELETE FROM stock_moves WHERE plan_id=$1 AND branch_id=$2", [replaceId, ctx.branch.id]); old.forEach(m => touched.add(m.item_id));
+  }
+  const ratio = c.subtotal > 0 ? (c.subtotal - c.discount) / c.subtotal : 1;
+  let n = 0;
+  for (const it of c.items) {
+    if (!it.stockItemId) continue;
+    const si = (await pool.query("SELECT * FROM stock_items WHERE id=$1 AND branch_id=$2", [it.stockItemId, ctx.branch.id])).rows[0]; if (!si) continue;
+    const amount = r2(it.amount * ratio), uf = it.pack ? packUF(si, it.pack) : unitFactor(si, it.unit, false), bq = r4(it.qty * uf.f); if (!(bq > 0)) continue;
+    const st = recvDate ? (stockBoss(ctx) ? "approved" : "pending") : "await";
+    await pool.query(`INSERT INTO stock_moves (id,branch_id,item_id,move_date,kind,qty,unit_cost,amount,note,created_by,created_at,in_unit,in_qty,in_price,status,approved_by,approved_at,plan_id)
+      VALUES ($1,$2,$3,$4,'in',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+      [uid(), ctx.branch.id, it.stockItemId, recvDate || date, bq, r4(amount / bq), amount, "ซื้อผ่อนบัตร " + cardName + (recvDate ? "" : " · รอรับสินค้า"), ctx.session.actor, now(),
+        it.pack ? it.pack.unit : uf.f !== 1 ? uf.unit : null, it.pack ? it.pack.n : uf.f !== 1 ? it.qty : null, it.pack ? r4(amount / it.pack.n) : uf.f !== 1 ? r4(amount / it.qty) : null,
+        st, st === "approved" ? ctx.session.actor : null, st === "approved" ? now() : null, planId]);
+    touched.add(it.stockItemId); n++;
+  }
+  for (const id of touched) await recomputeItem(id);
+  return { lines: n, received: !!recvDate };
+}
+async function planStockOut(planId) {
+  const rows = (await pool.query("SELECT m.*, i.name AS item_name, i.unit FROM stock_moves m JOIN stock_items i ON i.id=m.item_id WHERE m.plan_id=$1 ORDER BY i.name", [planId])).rows;
+  return rows.map(m => ({ id: m.id, itemId: m.item_id, name: m.item_name, unit: m.unit || "", qty: Number(m.qty), amount: r2(Number(m.amount) || 0), status: m.status, date: m.move_date,
+    inUnit: m.in_unit || "", inQty: m.in_qty == null ? null : Number(m.in_qty), by: m.approved_by || "", at: Number(m.approved_at) || null }));
+}
+// รายการผ่อนที่ยังรอรับสินค้า (แสดงที่หน้าสต็อก)
+route("GET", B + "/stock/awaiting", async ctx => {
+  await needBranch(ctx, "stock", "view");
+  const rows = (await pool.query(`SELECT m.*, i.name AS item_name, i.unit, p.card, p.description AS pdesc, p.party AS pparty, p.purchase_date, p.total AS ptotal, p.months
+    FROM stock_moves m JOIN stock_items i ON i.id=m.item_id LEFT JOIN card_plans p ON p.id=m.plan_id WHERE m.branch_id=$1 AND m.status='await' ORDER BY m.move_date, m.created_at`, [ctx.branch.id])).rows;
+  const g = {};
+  rows.forEach(m => { const k = m.plan_id || m.id; const x = g[k] = g[k] || { planId: m.plan_id || "", card: m.card || "", description: m.pdesc || "", party: m.pparty || "", date: m.purchase_date || m.move_date, total: r2(Number(m.ptotal) || 0), months: Number(m.months) || 0, lines: [] };
+    x.lines.push({ id: m.id, itemId: m.item_id, name: m.item_name, unit: m.unit || "", qty: Number(m.qty), inUnit: m.in_unit || "", inQty: m.in_qty == null ? null : Number(m.in_qty), amount: stockBoss(ctx) ? r2(Number(m.amount) || 0) : null }); });
+  return { groups: Object.values(g) };
+});
+// ยืนยันรับสินค้า → เข้าสต็อก (ทั้งแผน หรือเลือกบางรายการ)
+route("POST", B + "/stock/receive", async ctx => {
+  await needBranch(ctx, "stock", "edit");
+  const b = ctx.body || {}, date = isDate(b.date) ? b.date : todayBkk();
+  if (date > todayBkk()) throw bad("วันที่รับสินค้าต้องไม่เกินวันนี้");
+  const ids = Array.isArray(b.ids) ? b.ids.map(x => str(x, 100)).filter(Boolean) : [];
+  const planId = str(b.planId, 100);
+  if (!ids.length && !planId) throw bad("ไม่ระบุรายการที่รับ");
+  const rows = (await pool.query(`SELECT m.*, i.name AS item_name FROM stock_moves m JOIN stock_items i ON i.id=m.item_id WHERE m.branch_id=$1 AND m.status='await' AND ${ids.length ? "m.id = ANY($2::text[])" : "m.plan_id=$2"}`,
+    [ctx.branch.id, ids.length ? pgArr(ids) : planId])).rows;
+  if (!rows.length) throw bad("ไม่พบรายการที่รอรับสินค้า (อาจรับไปแล้ว)");
+  const pur = rows.map(m => m.plan_id).filter(Boolean)[0];
+  if (pur) { const p = (await pool.query("SELECT purchase_date FROM card_plans WHERE id=$1", [pur])).rows[0]; if (p && date < p.purchase_date) throw bad("วันที่รับสินค้าต้องไม่ก่อนวันที่ซื้อ (" + p.purchase_date + ")"); }
+  const st = stockBoss(ctx) ? "approved" : "pending";
+  for (const m of rows) await pool.query("UPDATE stock_moves SET status=$1, move_date=$2, note=$3, approved_by=$4, approved_at=$5 WHERE id=$6",
+    [st, date, String(m.note || "").replace(/ · รอรับสินค้า$/, "") + " · รับสินค้า " + date + " โดย " + ctx.session.actor, st === "approved" ? ctx.session.actor : null, st === "approved" ? now() : null, m.id]);
+  for (const id of new Set(rows.map(m => m.item_id))) await recomputeItem(id);
+  await logActivity(ctx, "stock_receive", "ยืนยันรับสินค้า (ผ่อนบัตร) " + rows.length + " รายการ: " + rows.map(m => m.item_name).slice(0, 5).join(", ") + " วันที่ " + date + (st === "pending" ? " · รออนุมัติ" : ""), ctx.branch.id);
+  return { ok: true, count: rows.length, status: st };
+});
+// ยกเลิกการรับสินค้า (กลับเป็นรอรับ) — ผู้อนุมัติสต็อกเท่านั้น
+route("POST", B + "/stock/receive/undo", async ctx => {
+  await needBranch(ctx, "stock", "edit");
+  if (!stockBoss(ctx)) throw new HttpError(403, "ยกเลิกการรับสินค้าได้เฉพาะผู้จัดการ / ผู้อนุมัติสต็อก");
+  const planId = str((ctx.body || {}).planId, 100); if (!planId) throw bad("ไม่ระบุแผนผ่อน");
+  const p = (await pool.query("SELECT purchase_date FROM card_plans WHERE id=$1 AND branch_id=$2", [planId, ctx.branch.id])).rows[0]; if (!p) throw new HttpError(404, "ไม่พบแผนผ่อน");
+  const rows = (await pool.query("UPDATE stock_moves SET status='await', move_date=$1, approved_by=NULL, approved_at=NULL, note=regexp_replace(note, ' · รับสินค้า .*$', '') || ' · รอรับสินค้า' WHERE plan_id=$2 AND branch_id=$3 AND status<>'await' RETURNING item_id", [p.purchase_date, planId, ctx.branch.id])).rows;
+  for (const id of new Set(rows.map(r => r.item_id))) await recomputeItem(id);
+  await logActivity(ctx, "stock_receive_undo", "ยกเลิกการรับสินค้า (ผ่อนบัตร) " + rows.length + " รายการ", ctx.branch.id);
+  return { ok: true, count: rows.length };
+});
 // สร้างแผนผ่อนชำระ: ลงค่าใช้จ่ายเป็นรายเดือน เดือนละ 1 งวด (แต่ละงวดเป็นเอกสารของเดือนนั้น และอยู่ในบิลบัตรของเดือนนั้น)
 route("POST", B + "/card-plans", async ctx => {
   await needBranch(ctx);
@@ -6293,7 +6425,6 @@ route("POST", B + "/card-plans", async ctx => {
   if (!card || !card.is_credit) throw bad("การผ่อนชำระใช้ได้กับช่องทางแบบเครดิต (เช่น บัตรเครดิต) เท่านั้น");
   const months = Math.round(num(b.months, 0)); if (months < 2 || months > 60) throw bad("จำนวนงวดผ่อนต้องอยู่ระหว่าง 2 - 60 เดือน");
   const c = calcRecord(b, type);
-  if (c.items.some(i => i.stockItemId)) throw bad("การแบ่งจ่ายยังไม่รองรับการผูกสต็อก — เอาการผูกสต็อกออก แล้วบันทึกรับเข้าสต็อกแยก");
   const date = isDate(b.date) ? b.date : todayBkk();
   const interest = r2(Math.max(0, num(b.interest, 0)));
   // จ่ายทุกวันที่ payDay ของเดือน · งวดแรก = เดือน firstMonth (ค่าเริ่มต้น = วันจ่ายครั้งแรกที่ถัดจากวันที่ซื้อ)
@@ -6308,7 +6439,7 @@ route("POST", B + "/card-plans", async ctx => {
   const baseDesc = str(b.description, 300) || c.items.map(i => i.name || i.category).filter(Boolean).slice(0, 3).join(", ");
   await pool.query(`INSERT INTO card_plans (id,branch_id,type,card,purchase_date,party,description,items_json,total,interest,months,first_due,status,created_by,created_at,pay_day)
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'active',$13,$14,$15)`, [planId, ctx.branch.id, type, card.name, date, party, baseDesc, JSON.stringify(c.items), c.total, interest, months, firstDue, ctx.session.actor, now(), payDay]);
-  await pool.query("UPDATE card_plans SET body_json=$1 WHERE id=$2", [JSON.stringify({ type, date, party, description: str(b.description, 300), note, items: c.items.map(i => ({ name: i.name, category: i.category, qty: i.qty, unit: i.unit, price: i.price })),
+  await pool.query("UPDATE card_plans SET body_json=$1 WHERE id=$2", [JSON.stringify({ type, date, party, description: str(b.description, 300), note, items: c.items.map(i => ({ name: i.name, category: i.category, qty: i.qty, unit: i.unit, price: i.price, stockItemId: i.stockItemId || "", pack: i.pack || undefined })),
     discountType: c.discountType, discountValue: c.discountValue, vatMode: c.vatMode, paymentChannel: card.name, months, payDay, firstMonth, interest }), planId]);
   const amts = splitAmt(c.total, months), ints = interest ? splitAmt(interest, months) : null, vats = c.vat ? splitAmt(c.vat, months) : null;
   const fee = interest ? await feeCategory(ctx.branch.id) : null;
@@ -6335,8 +6466,9 @@ route("POST", B + "/card-plans", async ctx => {
     // ดอกเบี้ยแยกเป็นเอกสารรายจ่ายของงวดเดียวกัน (VAT จะได้ไม่ถูกเฉลี่ยไปที่ดอกเบี้ย)
     if (ints) await insert("expense", k, [{ name: "ดอกเบี้ย/ค่าธรรมเนียมผ่อนชำระ: " + baseDesc, category: fee, qty: 1, unit: "งวด", price: ints[k], amount: ints[k] }], 0, "ดอกเบี้ยผ่อน " + baseDesc + " (งวด " + (k + 1) + "/" + months + ")");
   }
+  const stk = await planStock(ctx, planId, c, date, card.name, b.received ? (isDate(b.receivedDate) ? b.receivedDate : date) : null, str(b.replacePlanId, 100));
   await logActivity(ctx, "card_plan_add", "บันทึกผ่อนบัตร " + card.name + ": " + baseDesc + " ฿" + c.total.toFixed(2) + " ผ่อน " + months + " งวด จ่ายทุกวันที่ " + payDay + (interest ? " ดอกเบี้ย ฿" + interest.toFixed(2) : "") + " งวดแรก " + firstDue, ctx.branch.id);
-  return { ok: true, planId, firstDue, docs, perMonth: amts[0] + (ints ? ints[0] : 0) };
+  return { ok: true, planId, firstDue, docs, perMonth: amts[0] + (ints ? ints[0] : 0), stock: stk };
 });
 // รายละเอียดแผนผ่อน (ใช้กับปุ่ม "แก้ไขแผนผ่อน": เปิดฟอร์มเดิมให้แก้ แล้วบันทึกแทนแผนเดิม)
 route("GET", B + "/card-plans/:id", async ctx => {
@@ -6352,7 +6484,7 @@ route("GET", B + "/card-plans/:id", async ctx => {
       firstMonth: String(p.first_due || "").slice(0, 7), interest: Number(p.interest), items: items.map(i => ({ name: i.name, category: i.category, qty: i.qty, unit: i.unit, price: i.price })),
       discountType: "baht", discountValue: tot < sum ? r2(sum - tot) : 0, vatMode: tot > sum + 0.005 ? "excl" : "none" };
   }
-  return { plan: { id: p.id, card: p.card, status: p.status, paid: new Set(recs.filter(r => r.settled_at).map(r => r.plan_seq)).size, count: new Set(recs.map(r => r.plan_seq)).size, form } };
+  return { plan: { id: p.id, card: p.card, status: p.status, paid: new Set(recs.filter(r => r.settled_at).map(r => r.plan_seq)).size, count: new Set(recs.map(r => r.plan_seq)).size, form, stock: await planStockOut(p.id) } };
 });
 route("DELETE", B + "/card-plans/:id", async ctx => {
   await needBranch(ctx, "cards", "edit");
@@ -6364,6 +6496,7 @@ route("DELETE", B + "/card-plans/:id", async ctx => {
   const del = recs.filter(r => !r.settled_at).map(r => r.id);
   if (del.length) { await pool.query("DELETE FROM files WHERE record_id = ANY($1::text[])", [pgArr(del)]); await pool.query("DELETE FROM records WHERE id = ANY($1::text[])", [pgArr(del)]); }
   await pool.query("UPDATE card_plans SET status=$1 WHERE id=$2", [paid ? "closed" : "cancelled", p.id]);
+  if (!paid && !ctx.query.keepStock) { const its = (await pool.query("DELETE FROM stock_moves WHERE plan_id=$1 RETURNING item_id", [p.id])).rows; for (const id of new Set(its.map(r => r.item_id))) await recomputeItem(id); }
   await logActivity(ctx, "card_plan_cancel", (paid ? "ยกเลิกงวดที่เหลือ " + del.length + " งวด" : "ยกเลิกแผนผ่อน") + " · " + p.card + " " + p.description, ctx.branch.id);
   return { ok: true, removed: del.length };
 });
