@@ -2,6 +2,7 @@
 (() => {
 "use strict";
 
+const APP_BUILD = "4.0.12"; // ต้องตรงกับ BUILD_ID ใน server.js — ถ้าไม่ตรง แปลว่าอัปโหลดไฟล์ไม่ครบ (แจ้งเตือนบนจอ)
 /* ===================== utils ===================== */
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
@@ -858,8 +859,12 @@ async function openDoc(type, id, onSaved, prefill) {
     const unk = si && u && u !== si.unit && !known && !it.pack;
     const main = `<div class="sl-chip on"><button type="button" class="sl-main" data-slpick>${icon("stock", "")}<span><b>${esc(si ? si.name : "สินค้าในสต็อก")}</b> · รับเข้า ${fmtQ(q)} ${esc(u || (si && si.unit) || "")}${known ? ` = <b>${fmtQ(q * f)} ${esc(si.unit)}</b>` : ""}${pr ? " @ " + fmt(pr) + (u ? "/" + esc(u) : "") : ""}${known && pr ? ` → <b>${esc(si.unit)}ละ ${fmt(pr / f)}</b>` : ""}</span></button><button type="button" class="sl-x" data-slx title="เลิกผูกสต็อก">×</button></div>`;
     const conv = unk ? `<div class="sl-conv"><span>📦 สต็อกนับเป็น “${esc(si.unit)}” — 1 ${esc(u)} มีกี่ ${esc(si.unit)}?</span><span class="row" style="gap:6px;flex-wrap:nowrap">1 ${esc(u)} =<input class="input sm num" data-cvf inputmode="decimal" placeholder="เช่น 24" style="width:80px">${esc(si.unit)}<button type="button" class="btn sm primary" data-cvsave>บันทึก</button></span><span class="small muted">ใส่ครั้งเดียว ระบบจำไว้ ครั้งหน้าแปลงให้อัตโนมัติ</span></div>` : "";
-    const quick = si && !it.pack && (si.units || []).length ? `<div class="sl-units">${[{ n: si.unit, f: 1 }].concat(si.units).map(x => `<button type="button" class="chip-btn${x.n === u ? " on" : ""}" data-slu="${esc(x.n)}">${esc(x.n)}${x.f !== 1 ? ` <span class="muted">(${fmtQ(x.f)} ${esc(si.unit)})</span>` : ""}</button>`).join("")}</div>` : "";
-    return main + conv + quick; };
+    const quick = si && !it.pack ? `<div class="sl-units">${(si.units || []).length ? [{ n: si.unit, f: 1 }].concat(si.units).map(x => `<button type="button" class="chip-btn${x.n === u ? " on" : ""}" data-slu="${esc(x.n)}">${esc(x.n)}${x.f !== 1 ? ` <span class="muted">(${fmtQ(x.f)} ${esc(si.unit)})</span>` : ""}</button>`).join("") : ""}<button type="button" class="chip-btn add" data-sladd>+ ซื้อเป็น ลัง/แพ็ค/รัง…</button></div>` : "";
+    const addF = si && !it.pack && it._addU ? `<div class="sl-conv"><span>📦 ซื้อเป็นหน่วยใหญ่ — ระบบแปลงเป็น “${esc(si.unit)}” และคิดราคาต่อ${esc(si.unit)}ให้</span>
+      <div class="sl-units" style="margin:0">${["ลัง", "แพ็ค", "รัง", "กล่อง", "แผง", "โหล", "ถุง"].filter(x => x !== si.unit).map(x => `<button type="button" class="chip-btn" data-aun="${x}">${x}</button>`).join("")}</div>
+      <span class="row" style="gap:6px;flex-wrap:wrap">1 <input class="input sm" data-aunit placeholder="ลัง" style="width:80px"> = <input class="input sm num" data-auf inputmode="decimal" placeholder="12" style="width:70px"> ${esc(si.unit)} <button type="button" class="btn sm primary" data-ausave>ใช้หน่วยนี้</button><button type="button" class="btn sm ghost" data-aucancel>ยกเลิก</button></span>
+      <span class="small muted">ใส่ครั้งเดียว ระบบจำไว้ · แล้วใส่จำนวน/ราคา “ต่อ ลัง” ตามบิลได้เลย</span></div>` : "";
+    return main + conv + quick + addF; };
   const lineRow = (it, i) => `<tr data-i="${i}"><td class="ln">${i + 1}</td>
     <td class="c-name"><input class="input sm" data-f="name" value="${esc(it.name)}" placeholder="รายละเอียดสินค้า / บริการ" ${ro ? "readonly" : ""}>
       ${type !== "income" ? (it.pack ? `<div class="pk-chip${ro ? " ro" : ""}" ${ro ? "" : "data-pk"}>📦 ${packTxt(it.pack)}${ro ? "" : ` <span class="pk-ed">แก้</span>`}</div>` : ro ? "" : `<button type="button" class="pk-add" data-pk>${icon("plus")} หน่วยแพ็ค <span class="muted">(ถุง × กก.)</span></button>`) : ""}
@@ -1030,6 +1035,15 @@ async function openDoc(type, id, onSaved, prefill) {
       const si = (S.stockItems || []).find(y => y.id === it.stockItemId); if (si) si.units = r.units;
       toast(`บันทึกแล้ว: 1 ${it.unit} = ${fmtQ(f)} ${si ? si.unit : ""}`); redraw(); recalc(); });
     const cf = $("[data-cvf]", w); if (cf) cf.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); cs.click(); } };
+    const ad = $("[data-sladd]", w); if (ad) ad.onclick = () => { d.items[i]._addU = !d.items[i]._addU; redraw(); const x = $("[data-aunit]", w); if (x) x.focus(); };
+    $$("[data-aun]", w).forEach(b => { b.onclick = () => { $("[data-aunit]", w).value = b.dataset.aun; $("[data-auf]", w).focus(); }; });
+    const ac = $("[data-aucancel]", w); if (ac) ac.onclick = () => { d.items[i]._addU = false; redraw(); };
+    const as = $("[data-ausave]", w); if (as) as.onclick = () => withBtn(as, async () => { const it = d.items[i], n = $("[data-aunit]", w).value.trim(), f = num($("[data-auf]", w).value);
+      if (!n) throw new Error("ใส่ชื่อหน่วย เช่น ลัง"); if (!(f > 0)) throw new Error("ใส่ว่า 1 " + n + " มีกี่หน่วย");
+      const si = (S.stockItems || []).find(y => y.id === it.stockItemId); const fo = si ? ufOf(si, it.unit) : 1;
+      const r = await bapi("POST", "/stock/items/" + it.stockItemId + "/unit", { n, f }); if (si) si.units = r.units;
+      if (num(it.price) && fo > 0) { it.price = r4c(num(it.price) / fo * f); $("[data-f=price]", tr).value = it.price; }
+      it.unit = n; $("[data-f=unit]", tr).value = n; it._addU = false; toast(`ใช้หน่วย ${n} (1 ${n} = ${fmtQ(f)} ${si ? si.unit : ""})`); redraw(); recalc(); });
     tr._slRedraw = redraw;
   };
   const bindLines = () => {
@@ -2049,6 +2063,11 @@ function injectShareBtns(root) {
     x.onclick = () => { const r = tableReportHTML(x); if (!r) return toast("ไม่มีข้อมูลในตาราง", "bad"); reportOut(r.title, r.html, r.css); };
     b.insertAdjacentElement("afterend", x); });
 }
+// v4.0.12 ตรวจว่าไฟล์หน้าเว็บ (public/app.js) กับ server.js เป็นเวอร์ชันเดียวกัน — ถ้าอัปโหลดไม่ครบ ฟีเจอร์ใหม่จะทำงานไม่ครบ
+setTimeout(async () => { try { const r = await (await fetch("/api/public/info", { cache: "no-store" })).json(); const sv = r && r.build;
+  if (sv && sv !== APP_BUILD && !document.querySelector(".ver-warn")) { const d = document.createElement("div"); d.className = "ver-warn";
+    d.innerHTML = `⚠️ ไฟล์ระบบไม่ตรงกัน: เซิร์ฟเวอร์ ${esc(sv)} · หน้าเว็บ ${esc(APP_BUILD)} — อัปโหลดไฟล์ในโฟลเดอร์ <b>public</b> (app.js, app.css, index.html) และ server.js ให้เป็นชุดเดียวกัน แล้วเปิดหน้าใหม่ <button type="button">×</button>`;
+    d.querySelector("button").onclick = () => d.remove(); document.body.appendChild(d); } } catch (e) {} }, 1500);
 (() => { let t = 0; const mo = new MutationObserver(() => { clearTimeout(t); t = setTimeout(() => injectShareBtns(document.body), 120); });
   const go = () => mo.observe(document.body, { childList: true, subtree: true }); if (document.body) go(); else document.addEventListener("DOMContentLoaded", go); })();
 const PAPER_CSS = `@page { size: A4 landscape; margin: 7mm; }

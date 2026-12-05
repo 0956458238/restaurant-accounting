@@ -1052,3 +1052,6 @@ input[data-dv], select[data-dv] { background: #eef1f5 !important; color: #5b6578
 .sl-conv { margin-top: 6px; padding: 8px 10px; border: 1px solid var(--warn); background: var(--warn-bg); border-radius: 10px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
 .sl-units { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; } .sl-units .chip-btn.on { border-color: var(--primary); color: var(--primary); background: var(--primary-bg, #eaf2ff); }
 .sl-chip.on { border-radius: 14px; } .sl-chip.on .sl-main span { white-space: normal; overflow: visible; line-height: 1.45; }
+.chip-btn.add { border-style: dashed; color: var(--primary); }
+.ver-warn { position: fixed; left: 10px; right: 10px; bottom: 10px; z-index: 9999; background: #b42318; color: #fff; padding: 10px 40px 10px 14px; border-radius: 12px; font-size: 13.5px; line-height: 1.5; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
+.ver-warn button { position: absolute; right: 8px; top: 6px; background: none; border: 0; color: #fff; font-size: 20px; cursor: pointer; }
