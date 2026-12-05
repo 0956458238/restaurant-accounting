@@ -13,7 +13,7 @@ const crypto = require("crypto");
 const { Pool } = require("pg");
 
 const PORT = Number(process.env.PORT) || 3000;
-const BUILD_ID = "4.0.9";
+const BUILD_ID = "4.0.11";
 const INIT_ADMIN_USER = String(process.env.ADMIN_USER || "admin").trim();
 const INIT_ADMIN_PASS = String(process.env.ADMIN_PASS || "admin1234");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -3001,7 +3001,8 @@ async function pendingCounts(bid, ap) {
   if (ap.leave) out.ot = await q("SELECT COUNT(*)::int AS c FROM ot_requests WHERE branch_id=$1 AND status='pending'");
   if (ap.advance) out.advance = await q("SELECT COUNT(*)::int AS c FROM advances WHERE branch_id=$1 AND status='pending'");
   if (ap.stock) out.po = await q("SELECT COUNT(*)::int AS c FROM purchase_orders WHERE branch_id=$1 AND status='pending'");
-  out.total = out.stock + out.leave + out.advance + (out.ot || 0) + (out.po || 0);
+  if (ap.stock) out.recv = await q("SELECT COUNT(*)::int AS c FROM stock_moves WHERE branch_id=$1 AND status='await'");
+  out.total = out.stock + out.leave + out.advance + (out.ot || 0) + (out.po || 0) + (out.recv || 0);
   return out;
 }
 route("GET", B + "/approvals/count", async ctx => { await needBranch(ctx); const out = await pendingCounts(ctx.branch.id, ctx.perms.approve);
@@ -4581,6 +4582,21 @@ route("PUT", B + "/stock/items/:id", async ctx => {
   await logActivity(ctx, "stock_item_edit", "แก้ไขสินค้า " + f.name, ctx.branch.id);
   return { ok: true };
 });
+// v4.0.11 เพิ่มหน่วยซื้อให้สินค้า (เช่น 1 รัง = 24 ชิ้น) จากฟอร์มรายจ่าย — ใส่ครั้งเดียว ครั้งหน้าแปลงอัตโนมัติ
+route("POST", B + "/stock/items/:id/unit", async ctx => {
+  await needBranch(ctx, ["stock", "expense", "invest"], "edit");
+  const it = (await pool.query("SELECT * FROM stock_items WHERE id=$1 AND branch_id=$2", [ctx.params.id, ctx.branch.id])).rows[0];
+  if (!it) throw new HttpError(404, "ไม่พบสินค้า");
+  const n = str((ctx.body || {}).n, 30).trim(), f = num((ctx.body || {}).f, 0);
+  if (!n) throw bad("ไม่ระบุชื่อหน่วย"); if (!(f > 0) || f > 1e6) throw bad("จำนวนต่อหน่วยไม่ถูกต้อง");
+  if (n.toLowerCase() === String(it.unit || "").toLowerCase()) throw bad("เป็นหน่วยหลักของสินค้าอยู่แล้ว");
+  const units = parseUnits(it.units);
+  const ex = units.find(u => u.n.toLowerCase() === n.toLowerCase());
+  if (ex) { ex.f = f; delete ex.a; delete ex.b; } else { if (units.length >= 8) throw bad("สินค้านี้มีหน่วยครบ 8 หน่วยแล้ว — แก้ที่หน้าสต็อก"); units.push({ n, f }); }
+  await pool.query("UPDATE stock_items SET units=$1, updated_at=$2 WHERE id=$3", [JSON.stringify(units), now(), it.id]);
+  await logActivity(ctx, "stock_item_edit", "เพิ่มหน่วย " + it.name + ": 1 " + n + " = " + f + " " + (it.unit || ""), ctx.branch.id);
+  return { ok: true, units };
+});
 route("DELETE", B + "/stock/items/:id", async ctx => {
   await needBranch(ctx, "stock", "edit");
   if (!(ctx.perms.full || ctx.perms.approve.stock)) throw new HttpError(403, "เพิ่ม/แก้ไขสินค้าสำหรับผู้จัดการหรือผู้อนุมัติสต็อกเท่านั้น");
@@ -5854,6 +5870,7 @@ route("GET", B + "/approvals", async ctx => {
   if (ap.leave) out.ots = (await pool.query("SELECT * FROM ot_requests WHERE branch_id=$1 AND status='pending' ORDER BY work_date, created_at", [bid])).rows.map(otOut);
   if (ap.stock) { out.pos = (await pool.query("SELECT * FROM purchase_orders WHERE branch_id=$1 AND status='pending' ORDER BY created_at", [bid])).rows.map(poOut);
     for (const p of out.pos) p.files = (await shopFilesOf(bid, [p.id], [])).map(shopFileOut); }
+  if (ap.stock) out.recv = await awaitingGroups(ctx);
   return out;
 });
 
@@ -6386,16 +6403,21 @@ async function planStockOut(planId) {
     inUnit: m.in_unit || "", inQty: m.in_qty == null ? null : Number(m.in_qty), by: m.approved_by || "", at: Number(m.approved_at) || null }));
 }
 // รายการผ่อนที่ยังรอรับสินค้า (แสดงที่หน้าสต็อก)
-route("GET", B + "/stock/awaiting", async ctx => {
-  await needBranch(ctx, "stock", "view");
+// v4.0.10 รายการรอรับสินค้า (รวมตามเอกสาร / แผนผ่อน) — ใช้ทั้งหน้ารออนุมัติและหน้าสต็อก
+async function awaitingGroups(ctx) {
+  const bid = ctx.branch.id;
   const rows = (await pool.query(`SELECT m.*, i.name AS item_name, i.unit, p.card, p.description AS pdesc, p.party AS pparty, p.purchase_date, p.total AS ptotal, p.months,
-      r.doc_no AS rdoc, r.party AS rparty, r.description AS rdesc, r.rec_date AS rdate, r.total AS rtotal
-    FROM stock_moves m JOIN stock_items i ON i.id=m.item_id LEFT JOIN card_plans p ON p.id=m.plan_id LEFT JOIN records r ON r.id=m.ref_record_id WHERE m.branch_id=$1 AND m.status='await' ORDER BY m.move_date, m.created_at`, [ctx.branch.id])).rows;
+      r.doc_no AS rdoc, r.party AS rparty, r.description AS rdesc, r.rec_date AS rdate, r.total AS rtotal, r.type AS rtype
+    FROM stock_moves m JOIN stock_items i ON i.id=m.item_id LEFT JOIN card_plans p ON p.id=m.plan_id LEFT JOIN records r ON r.id=m.ref_record_id WHERE m.branch_id=$1 AND m.status='await' ORDER BY m.move_date, m.created_at`, [bid])).rows;
   const g = {};
   rows.forEach(m => { const k = m.plan_id || m.ref_record_id || m.id; const x = g[k] = g[k] || { planId: m.plan_id || "", recordId: m.ref_record_id || "", docNo: m.rdoc || "", card: m.card || "",
-      description: m.pdesc || m.rdesc || "", party: m.pparty || m.rparty || "", date: m.purchase_date || m.rdate || m.move_date, total: r2(Number(m.ptotal || m.rtotal) || 0), months: Number(m.months) || 0, lines: [] };
+      description: m.pdesc || m.rdesc || "", party: m.pparty || m.rparty || "", date: m.purchase_date || m.rdate || m.move_date, total: r2(Number(m.ptotal || m.rtotal) || 0), months: Number(m.months) || 0, recType: m.rtype || "", lines: [] };
     x.lines.push({ id: m.id, itemId: m.item_id, name: m.item_name, unit: m.unit || "", qty: Number(m.qty), inUnit: m.in_unit || "", inQty: m.in_qty == null ? null : Number(m.in_qty), amount: stockBoss(ctx) ? r2(Number(m.amount) || 0) : null }); });
-  return { groups: Object.values(g) };
+  return Object.values(g);
+}
+route("GET", B + "/stock/awaiting", async ctx => {
+  await needBranch(ctx, "stock", "view");
+  return { groups: await awaitingGroups(ctx) };
 });
 // ยืนยันรับสินค้า → เข้าสต็อก (ทั้งแผน หรือเลือกบางรายการ)
 route("POST", B + "/stock/receive", async ctx => {
