@@ -13,7 +13,7 @@ const crypto = require("crypto");
 const { Pool } = require("pg");
 
 const PORT = Number(process.env.PORT) || 3000;
-const BUILD_ID = "4.0.14";
+const BUILD_ID = "4.0.16";
 const INIT_ADMIN_USER = String(process.env.ADMIN_USER || "admin").trim();
 const INIT_ADMIN_PASS = String(process.env.ADMIN_PASS || "admin1234");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -3658,7 +3658,8 @@ route("GET", "/api/admin/attention", async ctx => {
     if (l.st === "no") continue;
     const state = p.status === "pending" && !l.st ? "pending" : "approved";
     if (state === "approved" && !notBought.has(l.shopId)) continue;
-    lines.push({ photos: photoN[p.id] || 0, poId: p.id, poNo: p.poNo, branchId: p.branchId, date: p.date, createdBy: p.createdBy, shopId: l.shopId, itemId: l.itemId || "", name: l.name, category: l.category || "", qty: l.qty, unit: l.unit || "", price: l.price || 0, note: l.note || "", left: l.left, state });
+    lines.push({ photos: photoN[p.id] || 0, poId: p.id, poNo: p.poNo, branchId: p.branchId, date: p.date, createdBy: p.createdBy, shopId: l.shopId, itemId: l.itemId || "", name: l.name, category: l.category || "", qty: l.qty, unit: l.unit || "", price: l.price || 0, note: l.note || "", left: l.left, state,
+      party: l.party || "", baseQty: l.baseQty == null ? null : Number(l.baseQty), baseUnit: l.baseUnit || "" });
   }
   return { branches, lines, reasons: PO_REASONS };
 });
