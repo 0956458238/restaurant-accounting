@@ -1045,3 +1045,10 @@ input[data-dv], select[data-dv] { background: #eef1f5 !important; color: #5b6578
 .recv-banner { display: flex; gap: 12px; align-items: center; padding: 10px 14px; margin: 10px 0 12px; border: 1px solid var(--warn); background: var(--warn-bg); border-radius: 12px; flex-wrap: wrap; }
 .recv-grp { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; }
 .recv-row { display: flex; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px dashed var(--border); cursor: pointer; } .recv-row input { width: 20px; height: 20px; }
+.recv-ap { align-items: flex-start; } .recv-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; } .recv-acts { display: flex; flex-direction: column; gap: 6px; }
+.recv-link { text-decoration: none; color: inherit; }
+@media (max-width: 600px) { .recv-ap { flex-wrap: wrap; } .recv-acts { flex-direction: row; width: 100%; } }
+/* v4.0.11 แปลงหน่วยซื้อ → หน่วยสต็อก */
+.sl-conv { margin-top: 6px; padding: 8px 10px; border: 1px solid var(--warn); background: var(--warn-bg); border-radius: 10px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.sl-units { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; } .sl-units .chip-btn.on { border-color: var(--primary); color: var(--primary); background: var(--primary-bg, #eaf2ff); }
+.sl-chip.on { border-radius: 14px; } .sl-chip.on .sl-main span { white-space: normal; overflow: visible; line-height: 1.45; }

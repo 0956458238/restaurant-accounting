@@ -850,9 +850,16 @@ async function openDoc(type, id, onSaved, prefill) {
     + chans.filter(n => !(d.unpaid && isCreditChannel(n))).map(n => opt(n, n + (isCreditChannel(n) ? " (เครดิต · มีวันครบกำหนด)" : ""), n === d.paymentChannel)).join("");
   const catOpts = sel => (cats.includes(sel) || !sel ? "" : opt(sel, sel + " (เดิม)", true)) + cats.map(n => opt(n, n, n === sel)).join("");
   const stockOpts = sel => `<option value="">— ไม่ผูกสต็อก —</option>` + (S.stockItems || []).filter(i => i.active || i.id === sel).map(i => opt(i.id, i.name + (i.unit ? " (" + i.unit + ")" : ""), i.id === sel)).join("");
+  // v4.0.11 ผูกสต็อก: ซื้อเป็นหน่วยใหญ่ (รัง/ลัง/แพ็ค) → ระบบแปลงเป็นหน่วยสต็อกให้ + บอกราคาต่อหน่วยสต็อก · หน่วยใหม่ใส่ "1 รัง = ? ชิ้น" ครั้งเดียว ระบบจำไว้
   const slChip = it => { const si = it.stockItemId && (S.stockItems || []).find(x => x.id === it.stockItemId);
-    if (it.stockItemId) return `<div class="sl-chip on"><button type="button" class="sl-main" data-slpick>${icon("stock", "")}<span><b>${esc(si ? si.name : "สินค้าในสต็อก")}</b> · รับเข้า ${fmtQ(num(it.qty))} ${esc(it.unit || (si && si.unit) || "")}${si && it.unit && it.unit !== si.unit && (si.units || []).some(u => u.n === it.unit) ? ` (= ${fmtQ(num(it.qty) * ufOf(si, it.unit))} ${esc(si.unit)})` : si && it.unit && it.unit !== si.unit ? ` <span style="color:var(--warn)">(หน่วยไม่ตรงสต็อก “${esc(si.unit)}” — นับเป็น ${esc(si.unit)})</span>` : ""}${num(it.price) ? " @ " + fmt(num(it.price)) : ""}</span></button><button type="button" class="sl-x" data-slx title="เลิกผูกสต็อก">×</button></div>`;
-    return `<button type="button" class="sl-chip" data-slpick>${icon("stock", "")} ผูกสต็อก <span class="muted">(ของเข้าคลังอัตโนมัติ)</span></button>`; };
+    if (!it.stockItemId) return `<button type="button" class="sl-chip" data-slpick>${icon("stock", "")} ผูกสต็อก <span class="muted">(ของเข้าคลังอัตโนมัติ)</span></button>`;
+    const q = num(it.qty), pr = num(it.price), u = (it.unit || "").trim();
+    const known = si && u && u !== si.unit && (si.units || []).some(x => x.n === u), f = known ? ufOf(si, u) : 1;
+    const unk = si && u && u !== si.unit && !known && !it.pack;
+    const main = `<div class="sl-chip on"><button type="button" class="sl-main" data-slpick>${icon("stock", "")}<span><b>${esc(si ? si.name : "สินค้าในสต็อก")}</b> · รับเข้า ${fmtQ(q)} ${esc(u || (si && si.unit) || "")}${known ? ` = <b>${fmtQ(q * f)} ${esc(si.unit)}</b>` : ""}${pr ? " @ " + fmt(pr) + (u ? "/" + esc(u) : "") : ""}${known && pr ? ` → <b>${esc(si.unit)}ละ ${fmt(pr / f)}</b>` : ""}</span></button><button type="button" class="sl-x" data-slx title="เลิกผูกสต็อก">×</button></div>`;
+    const conv = unk ? `<div class="sl-conv"><span>📦 สต็อกนับเป็น “${esc(si.unit)}” — 1 ${esc(u)} มีกี่ ${esc(si.unit)}?</span><span class="row" style="gap:6px;flex-wrap:nowrap">1 ${esc(u)} =<input class="input sm num" data-cvf inputmode="decimal" placeholder="เช่น 24" style="width:80px">${esc(si.unit)}<button type="button" class="btn sm primary" data-cvsave>บันทึก</button></span><span class="small muted">ใส่ครั้งเดียว ระบบจำไว้ ครั้งหน้าแปลงให้อัตโนมัติ</span></div>` : "";
+    const quick = si && !it.pack && (si.units || []).length ? `<div class="sl-units">${[{ n: si.unit, f: 1 }].concat(si.units).map(x => `<button type="button" class="chip-btn${x.n === u ? " on" : ""}" data-slu="${esc(x.n)}">${esc(x.n)}${x.f !== 1 ? ` <span class="muted">(${fmtQ(x.f)} ${esc(si.unit)})</span>` : ""}</button>`).join("")}</div>` : "";
+    return main + conv + quick; };
   const lineRow = (it, i) => `<tr data-i="${i}"><td class="ln">${i + 1}</td>
     <td class="c-name"><input class="input sm" data-f="name" value="${esc(it.name)}" placeholder="รายละเอียดสินค้า / บริการ" ${ro ? "readonly" : ""}>
       ${type !== "income" ? (it.pack ? `<div class="pk-chip${ro ? " ro" : ""}" ${ro ? "" : "data-pk"}>📦 ${packTxt(it.pack)}${ro ? "" : ` <span class="pk-ed">แก้</span>`}</div>` : ro ? "" : `<button type="button" class="pk-add" data-pk>${icon("plus")} หน่วยแพ็ค <span class="muted">(ถุง × กก.)</span></button>`) : ""}
@@ -1006,11 +1013,23 @@ async function openDoc(type, id, onSaved, prefill) {
       const it = d.items[i]; it.stockItemId = r.id;
       if (!it.name) { it.name = r.name; $("[data-f=name]", tr).value = r.name; }
       if (it.pack) { if (!unitsOf(r).some(u => u.n === it.pack.sub) && !(it.pack.f > 0)) { toast(`ระบุว่า 1 ${it.pack.sub} = กี่ ${r.unit}`, "info"); const x = await packModal(it.pack, r, it.name); if (x && x !== "remove") { it.pack = x; } else if (x === "remove") delete it.pack; else it.stockItemId = ""; } redrawLines(); return; }
-      if (r.unit) { it.unit = r.unit; $("[data-f=unit]", tr).value = r.unit; }
-      if (!num(it.price) && r.avgCost) { it.price = r.avgCost; $("[data-f=price]", tr).value = r.avgCost; }
+      // หน่วย: ถ้าพิมพ์หน่วยซื้อไว้แล้ว (เช่น รัง) ใช้ตามนั้น · ไม่งั้นใช้หน่วยสั่งซื้อที่ตั้งไว้ของสินค้า หรือหน่วยหลัก
+      if (!it.pack && (!it.unit || it.unit === r.unit || !(it.unit || "").trim())) { const bu = prefRaw(r, "buy") || r.unit; if (bu) { it.unit = bu; $("[data-f=unit]", tr).value = bu; } }
+      if (!num(it.price) && r.avgCost) { it.price = r4c(r.avgCost * ufOf(r, it.unit)); $("[data-f=price]", tr).value = it.price; }
       redraw(); recalc();
     };
     const x = $("[data-slx]", w); if (x) x.onclick = () => { d.items[i].stockItemId = ""; redraw(); };
+    // เลือกหน่วยที่ซื้อจากหน่วยของสินค้า (ราคาปรับตามหน่วยให้ถ้ายังเป็นราคาเฉลี่ยเดิม)
+    $$("[data-slu]", w).forEach(b => { b.onclick = () => { const it = d.items[i], si = (S.stockItems || []).find(y => y.id === it.stockItemId); if (!si) return;
+      const fo = ufOf(si, it.unit), fn = ufOf(si, b.dataset.slu); it.unit = b.dataset.slu; $("[data-f=unit]", tr).value = it.unit;
+      if (num(it.price) && fo > 0) { it.price = r4c(num(it.price) / fo * fn); $("[data-f=price]", tr).value = it.price; }
+      redraw(); recalc(); }; });
+    const cs = $("[data-cvsave]", w); if (cs) cs.onclick = () => withBtn(cs, async () => { const it = d.items[i], f = num($("[data-cvf]", w).value);
+      if (!(f > 0)) throw new Error("ใส่จำนวนต่อ 1 " + it.unit);
+      const r = await bapi("POST", "/stock/items/" + it.stockItemId + "/unit", { n: it.unit.trim(), f });
+      const si = (S.stockItems || []).find(y => y.id === it.stockItemId); if (si) si.units = r.units;
+      toast(`บันทึกแล้ว: 1 ${it.unit} = ${fmtQ(f)} ${si ? si.unit : ""}`); redraw(); recalc(); });
+    const cf = $("[data-cvf]", w); if (cf) cf.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); cs.click(); } };
     tr._slRedraw = redraw;
   };
   const bindLines = () => {
@@ -1129,7 +1148,8 @@ function packModal(init, it, name) {
         <label class="field"><span>ปริมาณต่อแพ็ค</span><input class="input num" data-k="per" inputmode="decimal" value="${esc(p.per)}" placeholder="3"></label>
         <label class="field"><span>หน่วยย่อย (พิมพ์เอง)</span><input class="input" data-k="sub" value="${esc(p.sub)}" placeholder="เช่น กก." autocomplete="off"></label>
         ${it ? `<label class="field pk-wide pk-conv" data-conv hidden><span>สต็อกนับเป็น “${esc(it.unit)}” — 1 <b data-cu></b> = กี่ ${esc(it.unit)}? <em>*</em></span><input class="input num" data-k="f" inputmode="decimal" value="${esc(p.f || "")}" placeholder="เช่น 0.1"></label>` : ""}
-        <label class="field pk-wide"><span>ราคาต่อหน่วยย่อย (บาท)</span><input class="input num" data-k="price" inputmode="decimal" value="${esc(p.price)}" placeholder="150"></label>
+        <label class="field"><span>ราคาต่อแพ็ค (บาท)</span><input class="input num" data-pp inputmode="decimal" placeholder="ถ้ารู้ราคาทั้งแพ็ค"></label>
+        <label class="field"><span>หรือ ราคาต่อหน่วยย่อย (บาท)</span><input class="input num" data-k="price" inputmode="decimal" value="${esc(p.price)}" placeholder="150"></label>
       </div><datalist id="pk-units">${[...new Set(["ถุง", "แพ็ค", "ลัง", "กล่อง", "กก.", "กรัม", "ลิตร"].concat(listNames("unit")))].map(n => opt(n)).join("")}</datalist>
       <div class="pk-quick"><span class="muted small">แตะเพื่อใส่เร็ว:</span>${ex ? `<button type="button" class="chip-btn" data-qx>${esc(ex.n)} ละ ${fmtQ(ex.f)} ${esc(it.unit)}</button>` : ""}${["ถุง", "แพ็ค", "ลัง"].map(u => `<button type="button" class="chip-btn" data-qu="${u}">${u}</button>`).join("")}<span class="pk-sep"></span>${[...new Set(subs.map(u => u.n).concat(["กก.", "กรัม", "ขีด", "ลิตร"]))].slice(0, 6).map(u => `<button type="button" class="chip-btn alt" data-qs="${esc(u)}">${esc(u)}</button>`).join("")}</div>
       <div class="pk-sum" data-sum></div>${it ? `<div class="small muted" style="margin-top:6px">สต็อกรับเข้าเป็น <b>${esc(it.unit)}</b> ตามปริมาณรวม</div>` : ""}`,
@@ -1138,6 +1158,10 @@ function packModal(init, it, name) {
     const get = () => { const o = {}; $$("[data-k]", m.el).forEach(x => { o[x.dataset.k] = x.value.trim(); }); return o; };
     const sum = () => { const o = get(), tq = num(o.n) * num(o.per);
       const cv = $("[data-conv]", m.el); if (cv) { cv.hidden = known(o.sub) || !o.sub; $("[data-cu]", m.el).textContent = o.sub; } $("[data-sum]", m.el).innerHTML = o.n && o.per ? `รวม <b>${fmtQ(tq)} ${esc(o.sub)}</b>${o.price !== "" ? ` · ${esc(o.unit || "แพ็ค")}ละ <b>${fmt(num(o.per) * num(o.price))}</b> · ยอดเงิน <b class="pk-amt">${baht(tq * num(o.price))}</b>` : ""}` : `<span class="muted">ใส่จำนวนแพ็คและปริมาณต่อแพ็ค</span>`; };
+    // v4.0.11 ใส่ราคาต่อแพ็คได้ → คำนวณราคาต่อหน่วยย่อยให้เอง (ไม่ต้องกดเครื่องคิดเลข)
+    const ppIn = $("[data-pp]", m.el), syncPP = () => { const o = get(); if (ppIn.value.trim() !== "" && num(o.per) > 0) { const x = $("[data-k=price]", m.el); x.value = r4c(num(ppIn.value) / num(o.per)); } sum(); };
+    if (p.price !== "" && num(p.per) > 0) ppIn.value = r4c(num(p.per) * num(p.price));
+    ppIn.oninput = syncPP; $("[data-k=price]", m.el).addEventListener("input", () => { ppIn.value = ""; }); $("[data-k=per]", m.el).addEventListener("input", () => { if (ppIn.value) syncPP(); });
     $$("[data-k]", m.el).forEach(x => { x.oninput = sum; x.onchange = sum; }); sum();
     const setK = (k, v) => { const x = $(`[data-k=${k}]`, m.el); if (x) x.value = v; };
     $$("[data-qu]", m.el).forEach(b => { b.onclick = () => { setK("unit", b.dataset.qu); sum(); }; });
@@ -2293,7 +2317,9 @@ BRANCH_PAGES.stock = { title: () => "สต็อกสินค้า", state: 
   c.innerHTML = `<div class="page-head stock-head"><div class="grow"><h2>สต็อกสินค้า / วัตถุดิบ</h2><div class="muted small hide-m">ต้นทุนคิดแบบ FIFO (เข้าก่อน-ออกก่อน) · ซื้อผ่านเอกสารรายจ่ายที่ “ผูกสต็อก” จะรับเข้าสต็อกให้อัตโนมัติ</div></div><button class="btn sm" data-paperform>${icon("print")} ฟอร์มกระดาษ</button></div>
     <div class="tabs"><button data-tab="quick" class="${st.tab === "quick" ? "on" : ""}">${ed ? (boss ? "เบิก / รับเข้า" : "เบิกของ") : "สินค้า"}</button><button data-tab="shop" class="${st.tab === "shop" ? "on" : ""}">${icon("check", "").replace("<svg", '<svg style="width:14px;height:14px;vertical-align:-2px"')} รายการที่จะซื้อ</button><button data-tab="usage" class="${st.tab === "usage" ? "on" : ""}">สรุปเบิกรายวัน</button>${boss ? `<button data-tab="items" class="${st.tab === "items" ? "on" : ""}">ตารางคงเหลือ</button><button data-tab="moves" class="${st.tab === "moves" ? "on" : ""}">ประวัติความเคลื่อนไหว</button><button data-tab="cnt" class="${st.tab === "cnt" ? "on" : ""}">ผลตรวจนับ</button>` : ""}</div><div data-recvban></div><div data-body></div>`;
   $$("[data-tab]", c).forEach(b => { b.onclick = () => { st.tab = b.dataset.tab; self.render(c); }; }); { const pfb = $("[data-paperform]", c); if (pfb) pfb.onclick = () => paperFormModal(); }
-  stockAwaitBanner($("[data-recvban]", c), () => self.render(c));
+  if (approver("stock")) { const rb = $("[data-recvban]", c); bapi("GET", "/stock/awaiting").then(r => { const n = r.groups.reduce((a, g) => a + g.lines.length, 0);
+      if (n) rb.innerHTML = `<a class="recv-banner recv-link" href="#/b/${S.bid}/approvals"><div class="grow"><b>📦 รอรับสินค้า ${n} รายการ</b><div class="small muted">ยืนยันรับได้ที่หน้า “รออนุมัติ”</div></div><span class="btn sm">ไปที่รออนุมัติ →</span></a>`; }).catch(() => {}); }
+  else stockAwaitBanner($("[data-recvban]", c), () => self.render(c));
   if (st.tab === "quick") return stockQuick(c, st, self);
   if (st.tab === "shop") return stockShop(c, st, self);
   if (st.tab === "usage") return stockUsage(c, st, self);
@@ -3200,9 +3226,17 @@ function attManualModal(emps, day, after) {
 /* ---------- รออนุมัติ ---------- */
 BRANCH_PAGES.approvals = { title: () => "รออนุมัติ", async render(c) {
   const self = this;
-  c.innerHTML = `<div class="page-head"><div class="grow"><h2>รายการรออนุมัติ</h2><div class="muted small">ใบขอซื้อ / สต็อก / การลา / OT / การเบิกเงิน ที่รอคุณพิจารณา</div></div></div><div data-body><div class="boot" style="height:200px"><div class="spinner"></div></div></div>`;
+  c.innerHTML = `<div class="page-head"><div class="grow"><h2>รายการรออนุมัติ</h2><div class="muted small">ใบขอซื้อ / รอรับสินค้า / สต็อก / การลา / OT / การเบิกเงิน ที่รอคุณพิจารณา</div></div></div><div data-body><div class="boot" style="height:200px"><div class="spinner"></div></div></div>`;
   const r = await bapi("GET", "/approvals"); const after = async () => { await refreshPending(); if (c.dataset.embed) return self.render(c); renderBranch(S.bid, "approvals", []); };
   let html = "";
+  if (r.approve.stock && r.recv) { const nL = r.recv.reduce((a, g) => a + g.lines.length, 0);
+    html += `<div class="card" style="margin-bottom:14px"><div class="card-h"><h3 class="grow">📦 รอรับสินค้า <span class="chip warn plain">${nL}</span></h3>${r.recv.length > 1 ? `<button class="btn sm primary" data-recvall>✅ รับทั้งหมด…</button>` : ""}</div>
+      ${r.recv.length ? `<div class="muted small" style="padding:0 16px 8px">ซื้อแล้วแต่ยังไม่ได้รับของ — ยังไม่นับเข้าสต็อกจนกว่าจะกดยืนยันรับ</div>` + r.recv.map((g, k) => `<div class="list-row recv-ap"><div class="grow">
+          <div class="bold">${esc(g.description || g.lines.map(l => l.name).join(", "))}</div>
+          <div class="muted small">${[g.docNo ? esc(g.docNo) : "", g.card ? "ผ่อนบัตร " + esc(g.card) + (g.months ? " " + g.months + " งวด" : "") : "", g.party ? esc(g.party) : "", g.date ? "ซื้อ " + thDate(g.date, true) : "", g.total ? baht(g.total) : ""].filter(Boolean).join(" · ")}</div>
+          <div class="recv-chips">${g.lines.map(l => `<span class="chip plain">${esc(l.name)} ${recvLineQty(l)}</span>`).join("")}</div></div>
+        <div class="recv-acts"><button class="btn sm primary" data-recvg="${k}">✅ ยืนยันรับ</button>${g.recordId && g.recType ? `<button class="btn sm" data-recvdoc="${k}">เปิดเอกสาร</button>` : ""}</div></div>`).join("")
+        : emptyBox("ไม่มีสินค้ารอรับ", "check")}</div>`; }
   if (r.approve.stock && r.pos) html += `<div class="card" style="margin-bottom:14px"><div class="card-h"><h3 class="grow">${icon("file", "").replace("<svg", '<svg style="width:17px;height:17px;vertical-align:-3px"')} ใบขอซื้อ (PO) <span class="chip warn plain">${r.pos.length}</span></h3></div>
     ${r.pos.length ? `<div class="card-b">${poApproveCards(r.pos)}</div>` : emptyBox("ไม่มีใบขอซื้อรออนุมัติ", "check")}</div>`;
   if (r.approve.stock) html += `<div class="card" style="margin-bottom:14px"><div class="card-h"><h3 class="grow">${icon("stock", "").replace("<svg", '<svg style="width:17px;height:17px;vertical-align:-3px"')} สต็อก <span class="chip warn plain">${r.stock.length}</span></h3>${r.stock.length > 1 ? `<button class="btn sm primary" data-allst>อนุมัติที่เลือก</button><button class="btn sm" data-rjst>ไม่อนุมัติที่เลือก</button>` : ""}</div>
@@ -3223,6 +3257,9 @@ BRANCH_PAGES.approvals = { title: () => "รออนุมัติ", async ren
       <button class="btn sm primary" data-apadv="${x.id}">อนุมัติ</button><button class="btn sm" data-rjadv="${x.id}">ไม่อนุมัติ</button></div>`).join("") : emptyBox("ไม่มีคำขอเบิกเงินรออนุมัติ", "check")}</div>`;
   $("[data-body]", c).innerHTML = html;
   if (c.dataset.embed) { const ph = $(".page-head", c); if (ph) ph.remove(); $$("[data-body] > .card", c).forEach(cd => { if ($(".empty", cd)) cd.remove(); }); if (!$("[data-body] > .card", c)) $("[data-body]", c).innerHTML = emptyBox("ไม่มีรายการรออนุมัติแล้ว 👍", "check"); }
+  if (r.recv) { const ra = $("[data-recvall]", c); if (ra) ra.onclick = () => receiveModal(r.recv, after);
+    $$("[data-recvg]", c).forEach(b => { b.onclick = () => receiveModal([r.recv[+b.dataset.recvg]], after); });
+    $$("[data-recvdoc]", c).forEach(b => { b.onclick = () => { const g = r.recv[+b.dataset.recvdoc]; openDoc(g.recType, g.recordId, after); }; }); }
   if (r.pos) bindPoApprove(c, r.pos, after);
   bindMoveDeletes(c, after);
   const picked = () => $$("[data-chk]", c).filter(x => x.checked).map(x => x.dataset.chk);
