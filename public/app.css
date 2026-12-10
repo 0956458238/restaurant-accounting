@@ -1065,3 +1065,4 @@ input[data-dv], select[data-dv] { background: #eef1f5 !important; color: #5b6578
 .pe-g { display: grid; grid-template-columns: 90px 120px 1fr 1fr; gap: 6px; margin-top: 6px; } .pe-party input { width: 100%; }
 @media (max-width: 600px) { .pe-g { grid-template-columns: 1fr 1fr; } }
 .po-cath td { background: var(--surface-2); font-weight: 600; font-size: 13px; color: var(--text-2); padding: 6px 12px !important; }
+.q-zero { text-align: center; margin: 10px 0 4px; font-size: 13.5px; } .q-zero .linkish { color: var(--text-2); text-decoration: underline; }

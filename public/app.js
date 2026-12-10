@@ -2,7 +2,7 @@
 (() => {
 "use strict";
 
-const APP_BUILD = "4.0.16"; // ต้องตรงกับ BUILD_ID ใน server.js — ถ้าไม่ตรง แปลว่าอัปโหลดไฟล์ไม่ครบ (แจ้งเตือนบนจอ)
+const APP_BUILD = "4.0.17"; // ต้องตรงกับ BUILD_ID ใน server.js — ถ้าไม่ตรง แปลว่าอัปโหลดไฟล์ไม่ครบ (แจ้งเตือนบนจอ)
 /* ===================== utils ===================== */
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
@@ -1490,6 +1490,8 @@ const canManageCats = () => canEdit("settings") || (canEdit("stock") && approver
 const hm = ms => new Date(ms).toLocaleTimeString("th-TH", { timeZone: "Asia/Bangkok", hour: "2-digit", minute: "2-digit" });
 const QMODE = { out: { th: "เบิกของ", tap: "แตะเพื่อเบิก", btn: "เบิก", ic: "expense", sel: "เลือกเบิก" }, in: { th: "รับเข้า / เติม", tap: "แตะเพื่อรับเข้า", btn: "รับเข้า", ic: "income", sel: "รับเข้า" }, waste: { th: "ของเสีย", tap: "แตะเพื่อแจ้งของเสีย", btn: "บันทึกของเสีย", ic: "trash", sel: "ของเสีย" },
   xfer: { th: "โยกไปสาขาอื่น", tap: "แตะเพื่อโยก", btn: "โยกของ", ic: "building", sel: "โยก" } };
+// v4.0.17 มีของให้เบิกจริงไหม (กันเศษทศนิยมเล็ก ๆ ที่บนจอแสดงเป็น 0 เช่น 0.0001)
+const hasStock = i => Number(i.qty) > 0.0005;
 async function stockQuick(c, st, self) {
   const ed = canEdit("stock"), boss = approver("stock");
   const modes = ed ? (boss ? ["out", "in", "waste", "xfer"] : ["out", "waste"]) : [];
@@ -1505,7 +1507,7 @@ async function stockQuick(c, st, self) {
   const recRow = m => `<div class="rc-row"><div class="grow"><div class="bold">${esc(m.itemName)}</div><div class="small muted">${esc(m.createdBy)} · ${m.date === rec.today ? "" : "เมื่อวาน "}${hm(m.createdAt)}${m.note ? " · " + esc(m.note) : ""}</div></div>
     <div class="rc-qty">${m.inUnit ? `−${fmtQ(m.inQty)} <span>${esc(m.inUnit)}</span><div class="small muted" style="font-weight:400">= ${fmtQ(Math.abs(m.qty))} ${esc(m.unit)}</div>` : `−${fmtQ(Math.abs(m.qty))} <span>${esc(m.unit)}</span>`}</div>${m.canEdit ? `<button class="btn sm" data-editmv="${m.id}">${icon("edit")} แก้ไข</button>` : ""}</div>`;
   const cats = stockCats(act);
-  const count = n => act.filter(i => (i.category || NOCAT) === n).length;
+  const count = n => act.filter(i => (i.category || NOCAT) === n && (mode === "in" || st.showZero || hasStock(i))).length;
   const lowN = act.filter(i => i.low || i.qty <= 0).length;
   const fu = (it, u) => ufOf(it, u || it.unit);
   const priceOf = it => st.cp[it.id] !== undefined && st.cp[it.id] !== "" ? num(st.cp[it.id]) : r2(it.avgCost * fu(it, cu[it.id]));
@@ -1532,7 +1534,7 @@ async function stockQuick(c, st, self) {
     ${hint ? `<div class="info-box q-hint ${mode}">${hint}</div>` : ""}
     ${stockActions()}
     <div class="q-tools"><div class="search grow" style="max-width:none">${icon("search")}<input class="input" placeholder="ค้นหาสินค้า" value="${esc(st.qq || "")}" data-qq></div>${canManageCats() ? `<button class="btn" data-mancat>${icon("settings")} จัดการหมวด</button>` : ""}</div>
-    <div class="cat-chips"><button data-qc="" class="${!st.qcat ? "on" : ""}">ทั้งหมด <span>${act.length}</span></button>${cats.map(n => `<button data-qc="${esc(n)}" class="${st.qcat === n ? "on" : ""}">${esc(n)} <span>${count(n)}</span></button>`).join("")}
+    <div class="cat-chips"><button data-qc="" class="${!st.qcat ? "on" : ""}">ทั้งหมด <span>${mode === "in" || st.showZero ? act.length : act.filter(hasStock).length}</span></button>${cats.map(n => `<button data-qc="${esc(n)}" class="${st.qcat === n ? "on" : ""}">${esc(n)} <span>${count(n)}</span></button>`).join("")}
       ${lowN ? `<button data-qc="__low" class="low ${st.qcat === "__low" ? "on" : ""}">⚠ ใกล้หมด <span>${lowN}</span></button>` : ""}</div>
     <div data-groups></div>
     ${ed ? `<div class="cart-bar ${mode} hidden" data-cartbar><div class="grow"><b data-cartn></b><div class="small muted" data-cartlist></div></div><button class="btn" data-cartclear>ล้าง</button><button class="btn primary" data-cartgo>${icon(M.ic)} ${M.btn}</button></div>` : ""}`;
@@ -1542,17 +1544,22 @@ async function stockQuick(c, st, self) {
     return f !== 1 ? `= ${fmtQ(q * f)} ${esc(it.unit)}` : ""; };
   const drawGroups = () => {
     const q = (st.qq || "").toLowerCase();
-    const show = act.filter(i => (!q || (i.name + " " + i.sku).toLowerCase().includes(q)) && (!st.qcat || (st.qcat === "__low" ? (i.low || i.qty <= 0) : (i.category || NOCAT) === st.qcat)));
+    // v4.0.17 เบิก / ของเสีย / โอน: ไม่แสดงสินค้าที่คงเหลือ 0 (เหลือเฉพาะที่มีของ) · กด "แสดงของที่หมด" ได้ถ้าจำเป็น
+    const hideZero = mode !== "in" && !st.showZero, zeroOk = i => !hideZero || hasStock(i) || cart[i.id] != null;
+    const show0 = act.filter(i => (!q || (i.name + " " + i.sku).toLowerCase().includes(q)) && (!st.qcat || (st.qcat === "__low" ? (i.low || i.qty <= 0) : (i.category || NOCAT) === st.qcat)));
+    const show = show0.filter(zeroOk), hidN = show0.length - show.length;
     const groups = stockCats(show).map(n => ({ n, list: show.filter(i => (i.category || NOCAT) === n) }));
     $("[data-groups]", body).innerHTML = show.length ? groups.map(g => `<div class="q-group"><div class="q-gh">${esc(g.n)} <span>${g.list.length}</span></div><div class="q-grid">${g.list.map(i => { const inC = cart[i.id] != null;
-      const cls = i.qty <= 0 ? "out" : i.low ? "low" : "";
+      const cls = !hasStock(i) ? "out" : i.low ? "low" : "";
       return `<div class="q-item ${cls} ${inC ? "sel " + mode : ""} ${inC && mode === "in" ? "wide" : ""}" data-qi="${i.id}">${i.photoV ? `<div class="q-head"><span class="q-ph" style="background-image:url('${stockPhoto(i)}')"></span><div class="q-name">${esc(i.name)}</div></div>` : `<div class="q-name">${esc(i.name)}</div>`}<div class="q-left">เหลือ ${qtyTxt(i, i.qty, 1)}${i.qty <= 0 ? " · หมด" : i.low ? " · ใกล้หมด" : ""}</div>${i.pending ? `<div class="q-pend">รออนุมัติ ${i.pending} รายการ</div>` : ""}
         ${inC ? `<div class="q-edit" data-step><div class="q-step"><button type="button" data-dec>−</button><input inputmode="decimal" value="${cart[i.id]}" data-qin><button type="button" data-inc>+</button></div>
           ${(i.units || []).length ? `<div class="q-unit">${unitSel(i, cu[i.id], "data-qu")}</div>` : ""}
           ${mode === "in" ? `<label class="q-price"><span>ราคา / <i data-pu>${esc(cu[i.id] || i.unit)}</i></span><input inputmode="decimal" data-qp value="${st.cp[i.id] !== undefined ? esc(st.cp[i.id]) : ""}" placeholder="${fmt(r2(i.avgCost * fu(i, cu[i.id])))}"></label>` : ""}
           ${mode === "in" ? (st.pk[i.id] ? `<div class="pk-chip" data-qpk>📦 ${packTxt(st.pk[i.id])} <span class="pk-ed">แก้</span></div>` : `<button type="button" class="pk-add" data-qpk>${icon("plus")} หน่วยแพ็ค <span class="muted">(ถุง × กก.)</span></button>`) : ""}
           <div class="q-sum small" data-qsum>${lineSum(i)}</div><button type="button" class="q-rm" data-qrm>เอาออก</button></div>` : ed ? `<div class="q-tap">${M.tap}</div>` : ""}</div>`; }).join("")}</div></div>`).join("")
-      : emptyBox(act.length ? "ไม่พบสินค้า" : "ยังไม่มีสินค้า — " + (boss ? "กด “เพิ่มสินค้า” ด้านบน" : "ให้ผู้จัดการเพิ่มสินค้า"), "stock");
+      : emptyBox(act.length ? (hidN ? "ไม่มีสินค้าที่มีของเหลือ" : "ไม่พบสินค้า") : "ยังไม่มีสินค้า — " + (boss ? "กด “เพิ่มสินค้า” ด้านบน" : "ให้ผู้จัดการเพิ่มสินค้า"), "stock");
+    if (mode !== "in" && (hidN || st.showZero)) $("[data-groups]", body).insertAdjacentHTML("beforeend", `<div class="q-zero"><button type="button" class="linkish" data-showzero>${st.showZero ? "ซ่อนรายการที่หมดสต็อก" : `แสดงรายการที่หมดสต็อก (${hidN})`}</button></div>`);
+    { const sz = $("[data-showzero]", body); if (sz) sz.onclick = () => { st.showZero = !st.showZero; drawGroups(); }; }
     if (!ed) return;
     $$("[data-qi]", body).forEach(card => {
       const id = card.dataset.qi, it = act.find(i => i.id === id);
@@ -1832,17 +1839,20 @@ async function paperFormModal() {
       <label class="field"><span>แถวว่างให้เขียนเพิ่ม</span><select class="input" name="blank">${[0, 3, 5, 8, 12].map(n => opt(n, n ? n + " แถว" : "ไม่มี", n === 5)).join("")}</select></label></div>
     <div class="field" style="margin-top:12px"><span style="display:block;font-size:13px;color:var(--text-2);margin-bottom:6px;font-weight:500">หมวดที่จะพิมพ์ <a href="#" class="small" data-allc>เลือกทั้งหมด</a> · <a href="#" class="small" data-noc>ไม่เลือก</a></span>
       <div class="row wrap" style="gap:6px">${cats.map(cn => `<label class="check chip-check"><input type="checkbox" data-pc value="${esc(cn)}" checked> ${esc(cn)} <span class="muted small">${items.filter(i => (i.category || NOCAT) === cn).length}</span></label>`).join("")}</div></div>
-    <label class="check" style="margin-top:10px"><input type="checkbox" name="split" checked> ขึ้นหน้าใหม่ทุกหมวด (แยกแผ่นให้แต่ละจุด เช่น ครัว / บาร์)</label>
+    <label class="check" style="margin-top:10px"><input type="checkbox" name="nozero" checked> ใบเบิก: ไม่แสดงสินค้าที่หมดสต็อก (เหลือ 0) <span class="muted small">— ใบนับสต็อกแสดงครบทุกรายการ</span></label>
+    <label class="check" style="margin-top:6px"><input type="checkbox" name="split" checked> ขึ้นหน้าใหม่ทุกหมวด (แยกแผ่นให้แต่ละจุด เช่น ครัว / บาร์)</label>
     <div class="info-box" style="margin-top:12px">หน่วยใช้ตามที่ตั้งไว้ในสินค้า (หน่วยเบิก / หน่วยนับ) · กด “พิมพ์ / บันทึก PDF” ในหน้าถัดไป แล้วเลือก <b>แนวนอน (Landscape)</b> ถ้าเครื่องพิมพ์ไม่เลือกให้เอง</div>`,
     foot: `<button class="btn" data-close>ยกเลิก</button><button class="btn primary" data-ok>${icon("print")} สร้างฟอร์ม</button>` });
   $("[data-allc]", m.el).onclick = e => { e.preventDefault(); $$("[data-pc]", m.el).forEach(x => { x.checked = true; }); };
   $("[data-noc]", m.el).onclick = e => { e.preventDefault(); $$("[data-pc]", m.el).forEach(x => { x.checked = false; }); };
   $("[data-ok]", m.el).onclick = () => { const kind = $("[name=pfk]:checked", m.el).value, month = $("[name=month]", m.el).value || now, blank = +$("[name=blank]", m.el).value, split = $("[name=split]", m.el).checked;
     const sel = $$("[data-pc]:checked", m.el).map(x => x.value); if (!sel.length && !blank) return toast("เลือกหมวดอย่างน้อย 1 หมวด", "bad");
-    const its = items.filter(i => sel.includes(i.category || NOCAT));
+    const its0 = items.filter(i => sel.includes(i.category || NOCAT)), nozero = $("[name=nozero]", m.el).checked;
+    const its = its0; const itsOut = nozero ? its0.filter(hasStock) : its0; // ใบเบิก: เฉพาะของที่มี · ใบนับ: ทุกรายการ
     const title = (kind === "count" ? "ใบนับสต็อก" : kind === "out" ? "ใบเบิกวัตถุดิบ" : "ฟอร์มเบิก-นับ") + " " + thMonth(month);
-    const html = () => (kind === "both" ? ["out", "count"] : [kind]).map(k => paperFormHTML(k, month, its, sel, blank, split)).join('<div class="pf-break"></div>');
-    m.close(); paperOutModal(title, () => (kind === "both" ? ["out", "count"] : [kind]).flatMap(k => paperFormPages(k, month, its, sel, blank, split)), html); };
+    const itsOf = k => k === "out" ? itsOut : its;
+    const html = () => (kind === "both" ? ["out", "count"] : [kind]).map(k => paperFormHTML(k, month, itsOf(k), sel, blank, split)).join('<div class="pf-break"></div>');
+    m.close(); paperOutModal(title, () => (kind === "both" ? ["out", "count"] : [kind]).flatMap(k => paperFormPages(k, month, itsOf(k), sel, blank, split)), html); };
 }
 function paperFormHTML(kind, month, its, cats, blank, split) {
   const y = +month.slice(0, 4), mo = +month.slice(5, 7), nd = new Date(y, mo, 0).getDate(), WD = ["อา", "จ", "อ", "พ", "พฤ", "ศ", "ส"];
